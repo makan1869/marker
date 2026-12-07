@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toPainter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -37,8 +38,11 @@ import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.GraphicsEnvironment
+import java.awt.Taskbar
+import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Path
+import javax.imageio.ImageIO
 
 private val isMac = System.getProperty("os.name").orEmpty().startsWith("Mac", ignoreCase = true)
 
@@ -56,7 +60,10 @@ private const val CASCADE_OFFSET_DP = 28
  * With `-Dmarker.smoke=true` (used by scripts/smoke_test.sh) prints one line to stderr once a document has been
  * parsed, so the smoke test can tell "shown" from "silently stuck or failed".
  */
-private fun reportForSmokeTest(path: Path, content: ViewerContent) {
+private fun reportForSmokeTest(
+    path: Path,
+    content: ViewerContent,
+) {
     if (System.getProperty("marker.smoke") != "true") return
     when (content) {
         is ViewerContent.Loaded -> System.err.println("Marker: loaded ${path.fileName} (${content.document.blocks.size} blocks)")
@@ -69,8 +76,10 @@ private fun reportForSmokeTest(path: Path, content: ViewerContent) {
  * True for Cmd/Ctrl + "+" typed the usual way (Shift + "=") or on the numeric keypad. Plain Cmd/Ctrl + "="
  * is the menu shortcut.
  */
-internal fun isZoomInKey(key: Key, shift: Boolean): Boolean =
-    key == Key.Plus || key == Key.NumPadAdd || (key == Key.Equals && shift)
+internal fun isZoomInKey(
+    key: Key,
+    shift: Boolean,
+): Boolean = key == Key.Plus || key == Key.NumPadAdd || (key == Key.Equals && shift)
 
 fun main(args: Array<String>) {
     // Must be set before AWT starts: follow the system light/dark appearance for the title bar and menus.
@@ -81,6 +90,7 @@ fun main(args: Array<String>) {
     val openRequests = Channel<Path>(Channel.UNLIMITED)
     for (arg in args) runCatching { Path.of(arg) }.getOrNull()?.let { openRequests.trySend(it) }
     registerOpenFileHandler { openRequests.trySend(it) }
+    setDockIcon()
 
     application {
         // One window per document opened from outside (Finder, command line); links and the Open dialog
@@ -90,9 +100,10 @@ fun main(args: Array<String>) {
 
         LaunchedEffect(Unit) {
             for (requested in openRequests) {
-                val opened = windows.openOrFocus(requested) {
-                    ViewerState(cascadeIndex = openedWindows[0]++ % CASCADE_STEPS)
-                }
+                val opened =
+                    windows.openOrFocus(requested) {
+                        ViewerState(cascadeIndex = openedWindows[0]++ % CASCADE_STEPS)
+                    }
                 if (!opened) {
                     val message = "Couldn’t open ${requested.toString().printable()}"
                     val host = windows.lastOrNull()
@@ -113,7 +124,10 @@ fun main(args: Array<String>) {
 }
 
 @Composable
-private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Unit) {
+private fun ApplicationScope.ViewerWindow(
+    state: ViewerState,
+    onClose: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var zoom by remember { mutableStateOf(1f) }
     val zoomIn = { zoom = (zoom * ZOOM_STEP).coerceAtMost(MAX_ZOOM) }
@@ -153,33 +167,49 @@ private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Uni
         }
     }
 
-    val onLinkClick: (LinkTarget) -> Unit = remember(state) {
-        { target ->
-            when (target) {
-                is LinkTarget.External -> scope.launch {
-                    val opened = withContext(Dispatchers.IO) { openExternal(target.url) }
-                    if (!opened) state.snackbar.showSnackbar("Couldn’t open ${target.url}")
+    val onLinkClick: (LinkTarget) -> Unit =
+        remember(state) {
+            { target ->
+                when (target) {
+                    is LinkTarget.External -> {
+                        scope.launch {
+                            val opened = withContext(Dispatchers.IO) { openExternal(target.url) }
+                            if (!opened) state.snackbar.showSnackbar("Couldn’t open ${target.url}")
+                        }
+                    }
+
+                    is LinkTarget.Document -> {
+                        scope.launch {
+                            val path = runCatching { Path.of(target.path) }.getOrNull()
+                            if (path == null ||
+                                !state.open(path, anchor = target.fragment)
+                            ) {
+                                state.snackbar.showSnackbar("Couldn’t open ${target.path.printable()}")
+                            }
+                        }
+                    }
+
+                    is LinkTarget.Anchor, LinkTarget.Blocked -> {
+                        Unit
+                    } // anchors are handled by the markdown view
                 }
-                is LinkTarget.Document -> scope.launch {
-                    val path = runCatching { Path.of(target.path) }.getOrNull()
-                    if (path == null || !state.open(path, anchor = target.fragment)) state.snackbar.showSnackbar("Couldn’t open ${target.path.printable()}")
-                }
-                is LinkTarget.Anchor, LinkTarget.Blocked -> Unit // anchors are handled by the markdown view
             }
         }
-    }
 
     Window(
         onCloseRequest = onClose,
         title = current?.fileName?.toString() ?: "Marker",
-        state = rememberWindowState(
-            position = if (state.cascadeIndex == 0) {
-                WindowPosition.PlatformDefault
-            } else {
-                WindowPosition((80 + CASCADE_OFFSET_DP * state.cascadeIndex).dp, (80 + CASCADE_OFFSET_DP * state.cascadeIndex).dp)
-            },
-            size = DpSize(1000.dp, 800.dp),
-        ),
+        icon = remember { appIcon?.toPainter() },
+        state =
+            rememberWindowState(
+                position =
+                    if (state.cascadeIndex == 0) {
+                        WindowPosition.PlatformDefault
+                    } else {
+                        WindowPosition((80 + CASCADE_OFFSET_DP * state.cascadeIndex).dp, (80 + CASCADE_OFFSET_DP * state.cascadeIndex).dp)
+                    },
+                size = DpSize(1000.dp, 800.dp),
+            ),
         onKeyEvent = { event: KeyEvent ->
             val modifier = if (isMac) event.isMetaPressed else event.isCtrlPressed
             if (event.type == KeyEventType.KeyDown && modifier && isZoomInKey(event.key, event.isShiftPressed)) {
@@ -252,6 +282,31 @@ private fun registerOpenFileHandler(onOpen: (Path) -> Unit) {
     if (desktop.isSupported(Desktop.Action.APP_OPEN_FILE)) {
         desktop.setOpenFileHandler { event ->
             for (file: File in event.files) runCatching { file.toPath() }.getOrNull()?.let(onOpen)
+        }
+    }
+}
+
+/** The app logo (generated by scripts/generate_icon.sh); null if the resource is missing or unreadable. */
+private val appIcon: BufferedImage? by lazy {
+    runCatching {
+        Thread
+            .currentThread()
+            .contextClassLoader
+            .getResourceAsStream("marker-icon.png")
+            ?.use(ImageIO::read)
+    }.getOrNull()
+}
+
+/**
+ * Shows the logo in the Dock for `./gradlew run`. The packaged app (jpackage sets `jpackage.app-path`) already gets
+ * the sharper .icns from its bundle.
+ */
+private fun setDockIcon() {
+    if (System.getProperty("jpackage.app-path") != null || GraphicsEnvironment.isHeadless()) return
+    val icon = appIcon ?: return
+    runCatching {
+        if (Taskbar.isTaskbarSupported() && Taskbar.getTaskbar().isSupported(Taskbar.Feature.ICON_IMAGE)) {
+            Taskbar.getTaskbar().iconImage = icon
         }
     }
 }

@@ -1,5 +1,6 @@
 package io.github.marker
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -9,7 +10,6 @@ import org.intellij.markdown.parser.CancellationToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CancellationException
 
 /**
  * Pathological inputs: the conversion of the syntax tree into the document model must be linear and must
@@ -23,7 +23,11 @@ class RobustnessTest {
         return doc to (System.nanoTime() - start) / 1_000_000
     }
 
-    private fun assertFast(name: String, md: String, limitMillis: Long = 25_000) {
+    private fun assertFast(
+        name: String,
+        md: String,
+        limitMillis: Long = 25_000,
+    ) {
         parseTimed("warm up (a)b") // JIT
         val (doc, millis) = parseTimed(md)
         assertTrue(millis < limitMillis, "$name: ${md.length} chars took $millis ms")
@@ -59,13 +63,14 @@ class RobustnessTest {
     fun theMappingPhasePollsTheCancellationToken() {
         var calls = 0
         var cancelledInMapper = false
-        val token = CancellationToken {
-            // Sampling the stack on every call would be slow; every 16th call is plenty.
-            if (++calls % 16 == 0 && inMapper()) {
-                cancelledInMapper = true
-                throw CancellationException("cancelled while mapping")
+        val token =
+            CancellationToken {
+                // Sampling the stack on every call would be slow; every 16th call is plenty.
+                if (++calls % 16 == 0 && inMapper()) {
+                    cancelledInMapper = true
+                    throw CancellationException("cancelled while mapping")
+                }
             }
-        }
         val failure = runCatching { parseMarkdown("a(b)c,d!e *x* [l](u) `c`\n\n".repeat(2000), "/docs", token) }.exceptionOrNull()
         assertTrue(failure is CancellationException, "parse was not interrupted: $failure")
         assertTrue(cancelledInMapper)
@@ -75,37 +80,43 @@ class RobustnessTest {
     fun headingAnchorComputationPollsTheCancellationToken() {
         val md = (1..3000).joinToString("\n\n") { "# Heading $it" }
         var inAnchors = false
-        val token = CancellationToken {
-            if (Throwable().stackTrace.any { it.methodName.contains("headingAnchors") }) {
-                inAnchors = true
-                throw CancellationException("cancelled while computing anchors")
+        val token =
+            CancellationToken {
+                if (Throwable().stackTrace.any { it.methodName.contains("headingAnchors") }) {
+                    inAnchors = true
+                    throw CancellationException("cancelled while computing anchors")
+                }
             }
-        }
         val failure = runCatching { parseMarkdown(md, null, token) }.exceptionOrNull()
         assertTrue(failure is CancellationException, "$failure")
         assertTrue(inAnchors)
     }
 
     @Test
-    fun theParserThreadExitsPromptlyWhenCancelledDuringMapping() = runBlocking<Unit> {
-        val md = "a(b)c,d!e *x* ".repeat(150_000)
-        val mapping = CompletableDeferred<Unit>()
-        var calls = 0
-        val sniffing = { text: String, base: String?, token: CancellationToken ->
-            parseMarkdown(text, base, CancellationToken {
-                if (++calls % 64 == 0 && !mapping.isCompleted && inMapper()) mapping.complete(Unit)
-                token.checkCancelled()
-            })
+    fun theParserThreadExitsPromptlyWhenCancelledDuringMapping() =
+        runBlocking<Unit> {
+            val md = "a(b)c,d!e *x* ".repeat(150_000)
+            val mapping = CompletableDeferred<Unit>()
+            var calls = 0
+            val sniffing = { text: String, base: String?, token: CancellationToken ->
+                parseMarkdown(
+                    text,
+                    base,
+                    CancellationToken {
+                        if (++calls % 64 == 0 && !mapping.isCompleted && inMapper()) mapping.complete(Unit)
+                        token.checkCancelled()
+                    },
+                )
+            }
+            val job = launch(Dispatchers.Default) { parseGuarded(md, null, 120_000, sniffing) }
+            withTimeout(60_000) { mapping.await() } // the parse is now converting the tree
+            val cancelledAt = System.nanoTime()
+            job.cancel()
+            val deadline = System.currentTimeMillis() + 15_000
+            while (parserThreads() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+            val exitMillis = (System.nanoTime() - cancelledAt) / 1_000_000
+            assertEquals(0, parserThreads(), "parser thread still running $exitMillis ms after the cancellation")
         }
-        val job = launch(Dispatchers.Default) { parseGuarded(md, null, 120_000, sniffing) }
-        withTimeout(60_000) { mapping.await() } // the parse is now converting the tree
-        val cancelledAt = System.nanoTime()
-        job.cancel()
-        val deadline = System.currentTimeMillis() + 15_000
-        while (parserThreads() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
-        val exitMillis = (System.nanoTime() - cancelledAt) / 1_000_000
-        assertEquals(0, parserThreads(), "parser thread still running $exitMillis ms after the cancellation")
-    }
 
     private fun parserThreads() = Thread.getAllStackTraces().keys.count { it.name == "marker-parser" && it.isAlive }
 
@@ -115,15 +126,17 @@ class RobustnessTest {
         val (doc, millis) = parseTimed(md)
         assertTrue(millis < 25_000, "took $millis ms")
         val content = (doc.blocks.single() as Block.Paragraph).content
-        fun depth(inlines: List<Inline>): Int = inlines.maxOfOrNull {
-            when (it) {
-                is Inline.Emphasis -> 1 + depth(it.children)
-                is Inline.Strong -> 1 + depth(it.children)
-                is Inline.Strikethrough -> 1 + depth(it.children)
-                is Inline.Link -> 1 + depth(it.children)
-                else -> 0
-            }
-        } ?: 0
+
+        fun depth(inlines: List<Inline>): Int =
+            inlines.maxOfOrNull {
+                when (it) {
+                    is Inline.Emphasis -> 1 + depth(it.children)
+                    is Inline.Strong -> 1 + depth(it.children)
+                    is Inline.Strikethrough -> 1 + depth(it.children)
+                    is Inline.Link -> 1 + depth(it.children)
+                    else -> 0
+                }
+            } ?: 0
         assertEquals(MAX_INLINE_DEPTH, depth(content))
         assertEquals(10_000, plainText(content).count { it == 'a' }, "no text may be lost")
     }

@@ -1,14 +1,15 @@
 package io.github.marker
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -24,18 +25,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.DragData
-import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.dragData
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import java.net.URI
 import java.nio.file.Path
 
@@ -62,20 +62,30 @@ fun ViewerScreen(
             showProgress = false
         }
     }
-    val dropTarget = remember(onFileDropped) {
-        object : DragAndDropTarget {
-            override fun onEntered(event: DragAndDropEvent) { dragging = true }
-            override fun onExited(event: DragAndDropEvent) { dragging = false }
-            override fun onEnded(event: DragAndDropEvent) { dragging = false }
-            override fun onDrop(event: DragAndDropEvent): Boolean {
-                dragging = false
-                val files = (event.dragData() as? DragData.FilesList)?.readFiles().orEmpty()
-                val path = files.firstNotNullOfOrNull { runCatching { Path.of(URI(it)) }.getOrNull() }
-                path?.let(onFileDropped)
-                return path != null
+    val dropTarget =
+        remember(onFileDropped) {
+            object : DragAndDropTarget {
+                override fun onEntered(event: DragAndDropEvent) {
+                    dragging = true
+                }
+
+                override fun onExited(event: DragAndDropEvent) {
+                    dragging = false
+                }
+
+                override fun onEnded(event: DragAndDropEvent) {
+                    dragging = false
+                }
+
+                override fun onDrop(event: DragAndDropEvent): Boolean {
+                    dragging = false
+                    val files = (event.dragData() as? DragData.FilesList)?.readFiles().orEmpty()
+                    val path = files.firstNotNullOfOrNull { runCatching { Path.of(URI(it)) }.getOrNull() }
+                    path?.let(onFileDropped)
+                    return path != null
+                }
             }
         }
-    }
 
     Box(
         Modifier
@@ -86,37 +96,48 @@ fun ViewerScreen(
             ),
     ) {
         when (content) {
-            ViewerContent.Empty -> Message(
-                title = "Open a Markdown file",
-                detail = "Choose File › Open… or drop a .md file onto this window.",
-                onOpenRequest = onOpenRequest,
-            )
-            is ViewerContent.Loading -> Column(
-                Modifier.fillMaxSize().padding(32.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator()
-                Text(
-                    "Opening ${content.path.fileName}…",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ViewerContent.Empty -> {
+                Message(
+                    title = "Open a Markdown file",
+                    detail = "Choose File › Open… or drop a .md file onto this window.",
+                    onOpenRequest = onOpenRequest,
                 )
             }
-            is ViewerContent.Failed -> Message(
-                title = "Couldn’t open ${content.path.fileName}",
-                detail = content.message,
-                onOpenRequest = onOpenRequest,
-            )
-            is ViewerContent.Loaded -> MarkdownView(
-                document = content.document,
-                onLinkClick = onLinkClick,
-                loadImage = ::loadLocalImage,
-                imageVersion = ::localImageStamp,
-                listState = listState,
-                onLinkHover = { hoveredLink = it },
-                modifier = Modifier.fillMaxSize(),
-            )
+
+            is ViewerContent.Loading -> {
+                Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        "Opening ${content.path.fileName}…",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            is ViewerContent.Failed -> {
+                Message(
+                    title = "Couldn’t open ${content.path.fileName}",
+                    detail = content.message,
+                    onOpenRequest = onOpenRequest,
+                )
+            }
+
+            is ViewerContent.Loaded -> {
+                MarkdownView(
+                    document = content.document,
+                    onLinkClick = onLinkClick,
+                    loadImage = ::loadLocalImage,
+                    imageVersion = ::localImageStamp,
+                    listState = listState,
+                    onLinkHover = { hoveredLink = it },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         if (showProgress && content is ViewerContent.Loaded) {
             LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
@@ -146,7 +167,11 @@ fun ViewerScreen(
 }
 
 @Composable
-private fun Message(title: String, detail: String, onOpenRequest: () -> Unit) {
+private fun Message(
+    title: String,
+    detail: String,
+    onOpenRequest: () -> Unit,
+) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),

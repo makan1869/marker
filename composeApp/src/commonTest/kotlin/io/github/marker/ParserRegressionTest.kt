@@ -8,8 +8,13 @@ import kotlin.test.assertTrue
 
 /** Regression tests for review findings (quotes, code, entities, tables, comments, anchors, depth limits). */
 class ParserRegressionTest {
-    private fun parse(md: String, baseDir: String? = "/docs") = parseMarkdown(md, baseDir)
+    private fun parse(
+        md: String,
+        baseDir: String? = "/docs",
+    ) = parseMarkdown(md, baseDir)
+
     private fun blocks(md: String) = parse(md).blocks
+
     private fun text(s: String) = Inline.Text(s)
 
     private fun paragraphText(block: Block): String = plainText(assertIs<Block.Paragraph>(block).content)
@@ -32,7 +37,13 @@ class ParserRegressionTest {
     @Test
     fun quoteInsideListContinuationDoesNotLeakMarkers() {
         val list = assertIs<Block.ListBlock>(blocks("- > a\n  > b").single())
-        val quote = assertIs<Block.BlockQuote>(list.items.single().blocks.single())
+        val quote =
+            assertIs<Block.BlockQuote>(
+                list.items
+                    .single()
+                    .blocks
+                    .single(),
+            )
         assertEquals("a b", paragraphText(quote.children.single()))
     }
 
@@ -40,14 +51,30 @@ class ParserRegressionTest {
     fun listInsideQuoteContinuationDoesNotLeakMarkers() {
         val quote = assertIs<Block.BlockQuote>(blocks("> - x\n>   y").single())
         val list = assertIs<Block.ListBlock>(quote.children.single())
-        assertEquals("x y", paragraphText(list.items.single().blocks.single()))
+        assertEquals(
+            "x y",
+            paragraphText(
+                list.items
+                    .single()
+                    .blocks
+                    .single(),
+            ),
+        )
     }
 
     @Test
     fun orderedListInsideQuoteContinuationDoesNotLeakMarkers() {
         val quote = assertIs<Block.BlockQuote>(blocks("> 1. a\n>    b").single())
         val list = assertIs<Block.ListBlock>(quote.children.single())
-        assertEquals("a b", paragraphText(list.items.single().blocks.single()))
+        assertEquals(
+            "a b",
+            paragraphText(
+                list.items
+                    .single()
+                    .blocks
+                    .single(),
+            ),
+        )
     }
 
     // ---- indented code ----
@@ -217,15 +244,16 @@ class ParserRegressionTest {
     // ---- inline nesting ----
 
     /** Deepest nesting of emphasis / strong / strikethrough / link in [inlines]. */
-    private fun inlineDepth(inlines: List<Inline>): Int = inlines.maxOfOrNull {
-        when (it) {
-            is Inline.Emphasis -> 1 + inlineDepth(it.children)
-            is Inline.Strong -> 1 + inlineDepth(it.children)
-            is Inline.Strikethrough -> 1 + inlineDepth(it.children)
-            is Inline.Link -> 1 + inlineDepth(it.children)
-            else -> 0
-        }
-    } ?: 0
+    private fun inlineDepth(inlines: List<Inline>): Int =
+        inlines.maxOfOrNull {
+            when (it) {
+                is Inline.Emphasis -> 1 + inlineDepth(it.children)
+                is Inline.Strong -> 1 + inlineDepth(it.children)
+                is Inline.Strikethrough -> 1 + inlineDepth(it.children)
+                is Inline.Link -> 1 + inlineDepth(it.children)
+                else -> 0
+            }
+        } ?: 0
 
     @Test
     fun deeplyNestedClosedEmphasisIsFlattenedWithoutLosingText() {
