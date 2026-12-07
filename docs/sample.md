@@ -1,11 +1,18 @@
 # Marker sample document
 
 This file exercises everything Marker can render. Open it with **File > Open...** or drop it on the window.
+Jump within the document: [Links](#links), [Tables](#tables), [Code](#code) (in-page `#anchor` links use GitHub-style
+heading slugs) &mdash; an unknown anchor such as [nowhere](#no-such-heading) simply does nothing.
+
+<!-- HTML comments, like this one, are not shown. -->
 
 ## Inline formatting
 
 Plain text with *emphasis*, **strong text**, ***both***, ~~strikethrough~~ and `inline code`.
-A backslash-escaped \*asterisk\* and an entity: &copy; 2026 &amp; beyond.
+A backslash-escaped \*asterisk\* and entities: &copy; 2026 &amp; beyond, &#x1F600; and &#128512;.
+A footnote reference[^1] is shown as superscript text (the definition is an ordinary paragraph below).
+
+[^1]: Footnotes are not linked.
 
 A soft line break
 continues the same paragraph.  
@@ -31,6 +38,8 @@ Another setext heading
 - Mail: <hello@example.com> and [write to us](mailto:hello@example.com)
 - Reference style: [the markdown spec][spec] and [CommonMark].
 - Another document (relative): [the other sample](other.md)
+- Empty destination (shown as plain text): [no target]()
+- Hover a link to see where it really goes in the status line at the bottom of the window.
 - Blocked on purpose (shown as plain text, never opened): [click me](javascript:alert(1)) and [a file](file:///etc/passwd) and [custom](myapp://open)
 
 [spec]: https://spec.commonmark.org/
@@ -72,7 +81,8 @@ Local images are loaded from disk relative to this file:
 
 ## Block quotes
 
-> A quote with **formatting**.
+> A quote with **formatting**,
+> continued on a second line.
 >
 > > A nested quote.
 >
@@ -94,12 +104,15 @@ Indented code block:
     plain indented code
       keeps   its   spacing
 
+    and a blank line above
+
 ## Tables
 
 | Left | Center | Right |
 |:-----|:------:|------:|
 | a    |   b    |     c |
 | **bold** | `code` | [link](https://example.com) |
+| escaped pipe | `a\|b` | a \| b |
 | 1    |   2    |     3 |
 
 ## Horizontal rule

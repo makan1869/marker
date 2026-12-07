@@ -1,4 +1,9 @@
+import contextlib
+import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import osv_scan as s
 
@@ -52,6 +57,18 @@ class VersionComparison(unittest.TestCase):
         self.assertOrder("1.0-1", "1.0.1")  # sublists sort before further numeric segments
         self.assertOrder("4.1.8.Final", "4.1.9.Final")
         self.assertOrder("1.0.0.RC1", "1.0.0")
+
+    def test_list_compared_with_null_looks_at_every_item(self):
+        # Maven 3.9 (MNG-6964): a trailing sub-list is compared item by item, not just by its first item.
+        # (Expected orders verified against maven-artifact 3.9.11 ComparableVersion.)
+        self.assertOrder("1.0", "1.0-ga.1")
+        self.assertOrder("3", "3-final.01")
+        self.assertOrder("1", "1-final.1")
+        self.assertOrder("1.0-ga-0.1", "1.0-1")
+        self.assertEqualVersions("1.0-ga.0", "1.0")
+        self.assertOrder("1.0-rc.0.1", "1.0-0.rc")
+        for a, b in [("1.0", "1.0-ga.1"), ("1", "1-final.1"), ("2.0-alpha.0.1", "2.0")]:
+            self.assertEqual(s.compare_versions(a, b), -s.compare_versions(b, a))
 
     def test_android_and_jre_style_versions(self):
         self.assertOrder("31.1-jre", "32.0.0-jre")
@@ -116,6 +133,24 @@ class RangeMatching(unittest.TestCase):
         self.assertTrue(s.affected_entry_matches(entry, "5.1"))
         self.assertFalse(s.affected_entry_matches(entry, "1.2"))
         self.assertFalse(s.affected_entry_matches(entry, "5.2"))
+
+    def test_explicit_versions_are_compared_as_maven_versions(self):
+        entry = {"versions": ["1.0.0", "2.0-RELEASE"]}
+        self.assertTrue(s.affected_entry_matches(entry, "1.0"))
+        self.assertTrue(s.affected_entry_matches(entry, "1"))
+        self.assertTrue(s.affected_entry_matches(entry, "2.0"))
+        self.assertFalse(s.affected_entry_matches(entry, "1.0.1"))
+
+    def test_limit_event_is_an_exclusive_upper_bound(self):
+        ev = self.events(("introduced", "1.0"), ("limit", "2.0"))
+        self.assertTrue(s.range_affects(ev, "1.5"))
+        self.assertFalse(s.range_affects(ev, "2.0"))
+        self.assertFalse(s.range_affects(ev, "3.0"))
+        self.assertFalse(s.range_affects(ev, "0.5"))
+        with_fix = self.events(("introduced", "0"), ("fixed", "1.5"), ("limit", "9.0"))
+        self.assertTrue(s.range_affects(with_fix, "1.0"))
+        self.assertFalse(s.range_affects(with_fix, "1.5"))
+        self.assertFalse(s.range_affects(with_fix, "9.0"))
 
     def test_non_ecosystem_ranges_are_ignored(self):
         entry = {"ranges": [{"type": "GIT", "events": self.events(("introduced", "0"))}]}
@@ -201,6 +236,95 @@ class DatabaseMatching(unittest.TestCase):
             self.assertEqual(db.findings("org.a", "b", "1.5"), [])
             self.assertEqual(db.findings("org.x", "y", "1.0"), [])
             self.assertEqual(db.withdrawn, 1)
+
+
+class MainExitCodes(unittest.TestCase):
+    """main() returns 0 (clean), 1 (findings) or 2 (the scan could not be performed)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.db = self.tmp / "db"
+        self.db.mkdir()
+        affected = [{"package": {"ecosystem": "Maven", "name": "org.bad:lib"},
+                     "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]
+        (self.db / "GHSA-1.json").write_text(json.dumps({"id": "GHSA-1", "summary": "bad lib", "affected": affected}))
+
+    def coordinates(self, *lines, name="coords.txt"):
+        path = self.tmp / name
+        path.write_text("\n".join(lines) + "\n")
+        return str(path)
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = s.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_clean_scan_exits_0(self):
+        code, out, _ = self.run_main(str(self.db), "--coordinates", self.coordinates("org.bad:lib:2.0", "org.ok:x:1.0"))
+        self.assertEqual(code, 0)
+        self.assertIn("Scanned 2 coordinates", out)
+        self.assertIn("Findings: 0", out)
+
+    def test_findings_exit_1(self):
+        code, out, _ = self.run_main(str(self.db), "--coordinates", self.coordinates("org.bad:lib:1.9"))
+        self.assertEqual(code, 1)
+        self.assertIn("VULNERABLE org.bad:lib:1.9", out)
+        self.assertIn("GHSA-1", out)
+
+    def test_missing_database_exits_2(self):
+        code, _, err = self.run_main(str(self.tmp / "nope"), "--coordinates", self.coordinates("org.a:b:1"))
+        self.assertEqual(code, 2)
+        self.assertIn("not found", err)
+
+    def test_empty_database_exits_2(self):
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        code, _, err = self.run_main(str(empty), "--coordinates", self.coordinates("org.a:b:1"))
+        self.assertEqual(code, 2)
+        self.assertIn("no Maven advisories", err)
+
+    def test_bad_coordinates_file_exits_2(self):
+        code, _, err = self.run_main(str(self.db), "--coordinates", self.coordinates("not-a-coordinate"))
+        self.assertEqual(code, 2)
+        self.assertIn("expected group:artifact:version", err)
+        code, _, _ = self.run_main(str(self.db), "--coordinates", str(self.tmp / "missing.txt"))
+        self.assertEqual(code, 2)
+
+    def test_empty_coordinates_exit_2(self):
+        code, _, err = self.run_main(str(self.db), "--coordinates", self.coordinates("# only a comment"))
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to report a clean scan", err)
+
+    def test_gradle_failure_exits_2(self):
+        failing = self.tmp / "fail.sh"
+        failing.write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
+        failing.chmod(0o755)
+        code, _, err = self.run_main(str(self.db), "--gradle", str(failing), "--project-dir", str(self.tmp))
+        self.assertEqual(code, 2)
+        self.assertIn("gradle exited with status 3", err)
+
+    def test_missing_gradle_exits_2(self):
+        code, _, _ = self.run_main(str(self.db), "--gradle", str(self.tmp / "no-such-gradle"), "--project-dir", str(self.tmp))
+        self.assertEqual(code, 2)
+
+    def test_gradle_output_is_scanned(self):
+        fake = self.tmp / "gradle.sh"
+        fake.write_text("#!/bin/sh\necho '+--- org.bad:lib:1.0'\n")
+        fake.chmod(0o755)
+        code, out, _ = self.run_main(str(self.db), "--gradle", str(fake), "--project-dir", str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("org.bad:lib:1.0", out)
+
+    def test_download_failure_exits_2(self):
+        original = s.OSV_MAVEN_ZIP
+        s.OSV_MAVEN_ZIP = (self.tmp / "does-not-exist.zip").as_uri()
+        self.addCleanup(setattr, s, "OSV_MAVEN_ZIP", original)
+        code, _, err = self.run_main("--coordinates", self.coordinates("org.a:b:1"))
+        self.assertEqual(code, 2)
+        self.assertIn("could not download", err)
 
 
 if __name__ == "__main__":

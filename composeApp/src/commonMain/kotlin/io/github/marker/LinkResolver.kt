@@ -10,16 +10,44 @@ fun urlScheme(url: String): String? = SCHEME.find(url.trim())?.groupValues?.get(
 
 fun isAllowedExternalUrl(url: String): Boolean = urlScheme(url) in ALLOWED_SCHEMES
 
+/** Mail-client parameters that can attach local files to a draft. */
+private val MAILTO_BLOCKED_PARAMETERS = setOf("attach", "attachment")
+
+/**
+ * Returns the URL that may be handed to the system for [url], or null if it must not be opened at all.
+ * Only `http`, `https` and `mailto` pass; `attach` / `attachment` query parameters (which some mail clients
+ * turn into file attachments, e.g. `mailto:a@b?attach=/etc/passwd`) are removed from `mailto:` URLs.
+ */
+fun sanitizeExternalUrl(url: String): String? {
+    val trimmed = url.trim()
+    val scheme = urlScheme(trimmed) ?: return null
+    if (scheme !in ALLOWED_SCHEMES) return null
+    if (scheme != "mailto") return trimmed
+    val queryStart = trimmed.indexOf('?')
+    if (queryStart < 0) return trimmed
+    val kept = trimmed.substring(queryStart + 1).split('&').filter { parameter ->
+        val name = percentDecode(parameter.substringBefore('=')).trim().lowercase()
+        name !in MAILTO_BLOCKED_PARAMETERS
+    }
+    val base = trimmed.substring(0, queryStart)
+    return if (kept.isEmpty()) base else base + "?" + kept.joinToString("&")
+}
+
 /**
  * Decides what a link destination means. [baseDir] is the directory of the current document (or null
  * when the document has no location, in which case relative links are blocked).
  */
 fun classifyLink(destination: String, baseDir: String?): LinkTarget {
     val dest = destination.trim()
-    if (dest.isEmpty() || dest.startsWith("#") || dest.startsWith("//")) return LinkTarget.Blocked
+    if (dest.isEmpty() || dest.startsWith("//")) return LinkTarget.Blocked
+    if (dest.startsWith("#")) {
+        val slug = percentDecode(dest.substring(1)).trim().lowercase()
+        return if (slug.isEmpty() || hasControlCharacters(slug)) LinkTarget.Blocked else LinkTarget.Anchor(slug)
+    }
     val scheme = urlScheme(dest)
     if (scheme != null) {
-        return if (scheme in ALLOWED_SCHEMES) LinkTarget.External(dest) else LinkTarget.Blocked
+        val safe = sanitizeExternalUrl(dest) ?: return LinkTarget.Blocked
+        return LinkTarget.External(safe)
     }
     val path = relativePathOf(dest) ?: return LinkTarget.Blocked
     if (baseDir == null || extensionOf(path) !in MARKDOWN_EXTENSIONS) return LinkTarget.Blocked
@@ -35,12 +63,18 @@ fun resolveLocalImage(destination: String, baseDir: String?): String? {
     return resolvePath(baseDir, path)
 }
 
-/** Strips query/fragment and percent-decoding; null for absolute paths (only relative ones are followed). */
+/**
+ * Strips query/fragment and percent-decoding; null for absolute paths (only relative ones are followed) and
+ * for paths containing control characters (U+0000-U+001F, U+007F), which are never valid file names here.
+ */
 private fun relativePathOf(destination: String): String? {
     val raw = destination.substringBefore('#').substringBefore('?')
     if (raw.isEmpty() || raw.startsWith("/") || raw.startsWith("\\")) return null
-    return percentDecode(raw)
+    val decoded = percentDecode(raw)
+    return if (hasControlCharacters(decoded)) null else decoded
 }
+
+internal fun hasControlCharacters(s: String): Boolean = s.any { it.code < 0x20 || it.code == 0x7F }
 
 private fun extensionOf(path: String): String =
     path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
@@ -58,21 +92,41 @@ fun resolvePath(baseDir: String, relative: String): String {
     return "/" + segments.joinToString("/")
 }
 
+private fun hexValue(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
+/**
+ * Decodes `%XX` escapes (exactly two hex digits) as UTF-8. Everything else, including non-BMP characters,
+ * is copied through untouched; malformed sequences are left as they are, invalid UTF-8 becomes U+FFFD.
+ */
 internal fun percentDecode(s: String): String {
     if ('%' !in s) return s
-    val out = ArrayList<Byte>(s.length)
+    val out = StringBuilder(s.length)
+    val bytes = ArrayList<Byte>()
+    fun flushBytes() {
+        if (bytes.isNotEmpty()) {
+            out.append(bytes.toByteArray().decodeToString())
+            bytes.clear()
+        }
+    }
     var i = 0
     while (i < s.length) {
         val c = s[i]
-        val hex = if (c == '%' && i + 2 < s.length) s.substring(i + 1, i + 3) else null
-        val byte = hex?.toIntOrNull(16)
-        if (byte != null) {
-            out.add(byte.toByte())
+        if (c == '%' && i + 2 < s.length && hexValue(s[i + 1]) >= 0 && hexValue(s[i + 2]) >= 0) {
+            bytes.add((hexValue(s[i + 1]) * 16 + hexValue(s[i + 2])).toByte())
             i += 3
         } else {
-            out.addAll(c.toString().encodeToByteArray().toList())
-            i++
+            flushBytes()
+            // copy the run up to the next '%' as a substring so surrogate pairs stay intact
+            val next = s.indexOf('%', i + 1).let { if (it < 0) s.length else it }
+            out.append(s, i, next)
+            i = next
         }
     }
-    return out.toByteArray().decodeToString()
+    flushBytes()
+    return out.toString()
 }

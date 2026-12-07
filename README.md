@@ -9,13 +9,20 @@ Marker is a small markdown viewer for macOS, written in Kotlin Multiplatform wit
   or from Finder (the app registers for `.md` / `.markdown`, so "Open With" and double-click work).
 - GitHub-flavoured markdown: headings, paragraphs, emphasis, strong, strikethrough, inline code, fenced and
   indented code blocks (monospace, horizontally scrollable), block quotes, nested ordered/unordered lists,
-  task lists, tables (with column alignment), horizontal rules, links, autolinks, images, hard line breaks.
-- Selectable text.
-- Live reload: the file is watched and re-rendered when it changes on disk (scroll position is kept).
+  task lists, tables (with column alignment), horizontal rules, links, autolinks, images, hard line breaks,
+  footnote references (shown as superscript text), `#anchor` links to headings (GitHub-style slugs, scrolls to the
+  heading). HTML comments are dropped.
+- Selectable text. Hovering a link shows its real target in a status line at the bottom of the window.
+- Live reload: the file is watched and re-rendered when it changes on disk. The scroll position is kept across
+  reloads (and restored when you come back with Back); a file that briefly disappears while an editor saves it
+  atomically is retried once before an error is shown. Local images are refreshed when they change on disk too.
 - Relative links to other `.md` files open in the viewer (File > Back, Cmd+[, returns).
-- Light/dark theme follows the system (Material 3).
-- Zoom text: Cmd+= / Cmd+- / Cmd+0.
-- Friendly empty state and error messages; files over 10 MB are refused.
+- Several files opened at once from Finder or on the command line each get their own window.
+- Light/dark theme and title bar follow the system (Material 3).
+- Zoom text: Cmd+= (also Cmd+Shift+=, i.e. Cmd+Plus) / Cmd+- / Cmd+0.
+- Documents are parsed off the UI thread with a loading indicator; parsing can be cancelled (switching files or
+  closing stops it) and is abandoned with an error after 10 seconds.
+- Friendly empty state and error messages (snackbar when a link cannot be opened); files over 10 MB are refused.
 
 ## Build and run
 
@@ -33,6 +40,11 @@ from `createDistributable` is under `composeApp/build/compose/binaries/main/app/
 on macOS (it needs `jpackage` with the macOS tooling). The app is not code-signed or notarized; to
 distribute it, configure signing under `compose.desktop.application.nativeDistributions.macOS`.
 
+The DMG contains a runtime for the architecture it was built on: the CI build runs on a `macos-15` runner
+(Apple Silicon), so the CI artifact (`Marker-dmg-arm64`) is **arm64 only** and needs macOS 12 or later; build on an
+Intel Mac to get an x86_64 DMG. Markdown files are associated with the app through the Compose
+`fileAssociation` DSL (`md`, `markdown`), which makes jpackage write the `CFBundleDocumentTypes` entry.
+
 `docs/sample.md` exercises every supported feature.
 
 ## Layout
@@ -42,7 +54,7 @@ composeApp/src/commonMain   markdown -> document model (MarkdownParser, Model, L
 composeApp/src/desktopMain  entry point, window and menus, file loading/watching, drag and drop, opening links
 composeApp/src/commonTest   parser/model tests (platform-agnostic)
 composeApp/src/desktopTest  file loading and file watching tests
-scripts/                    OSV dependency scanner and its tests
+scripts/                    OSV dependency scanner and its tests, smoke test of the packaged app
 ```
 
 Markdown is parsed with [`org.jetbrains:markdown`](https://github.com/JetBrains/markdown) (GFM flavour) into
@@ -55,13 +67,38 @@ Marker treats documents as untrusted input.
 - **Links**: only `http`, `https` and `mailto` links are handed to the system. Every other scheme
   (`file:`, `javascript:`, `data:`, custom schemes, protocol-relative `//host`) is rendered as plain text and
   is not clickable. Relative links are followed only when they point to a `.md`/`.markdown` file, which opens
-  inside Marker. The scheme check is made again right before opening a URL.
-- **Images**: remote images are never fetched; the alt text is shown in a placeholder. Relative local images
-  (png, jpg, gif, bmp, webp) are loaded from disk next to the document, limited to 20 MB; anything else shows
-  its alt text. SVG is not supported.
+  inside Marker. The scheme check is made again right before opening a URL. `attach` / `attachment` parameters
+  are removed from `mailto:` links (some mail clients turn them into file attachments). Link destinations that
+  contain control characters after percent-decoding (e.g. `%00`) are not followed, and a failure to open a link
+  shows a message instead of crashing. The real target of a link is shown on hover.
+- **Paths are not confined.** Relative paths (links and images), including `..` segments, are resolved against
+  the directory of the document, and symbolic links are followed. This is deliberate for a local viewer: a
+  document can make Marker display a `.png` or open a `.md` file anywhere the user can read, but nothing else
+  (no other file types, no absolute paths, no `file:` URLs, no remote content).
+- **Images**: remote images are never fetched; the alt text is shown in a placeholder with the reason. Relative
+  local images (png, jpg, gif, bmp, webp) are limited to 20 MB of file size and, checked from the file header
+  before anything is decoded, to 16384 px per side and about 40 megapixels (so a tiny "decompression bomb" PNG
+  is refused). Decoded bitmaps are cached (32 entries / about 256 MB of pixels, keyed by path, modification time
+  and size) and at most two images are decoded at a time. SVG is not supported.
 - **Raw HTML** (blocks and inline tags) is never rendered or executed; it is shown as literal text
   (`<br>` is treated as a line break).
 - Files larger than 10 MB are not opened.
+- **Pathological documents**: lines that nest more than 100 levels of block quotes / list markers /
+  indentation are refused with an error before parsing, parsing runs on its own thread with a large stack,
+  and everything that still goes wrong (stack overflow, out of memory, the 10 s limit) ends in an error page
+  rather than a crash. Block quotes and lists nested deeper than 32 levels are rendered flattened.
+
+## Known limitations
+
+- Multi-line setext headings (a heading whose text spans several lines) and `\(` inside link destinations are
+  limitations of the underlying `org.jetbrains:markdown` parser and are not handled.
+- Footnote definitions (`[^1]: ...`) are shown as ordinary paragraphs; references are not linked to them.
+- `#anchor` links only scroll to headings of the current document; unknown anchors do nothing.
+- A very large single paragraph (hundreds of KB) can take several seconds to lay out; documents are limited to
+  10 MB and parsing to 10 s.
+- Raw HTML is never rendered (shown as text, except comments which are dropped and `<br>`).
+- No SVG, no remote images, no syntax highlighting.
+- The app is not signed or notarized, and the DMG is arm64 only when built by CI (see above).
 
 ## Dependency vulnerability scan
 
@@ -77,7 +114,15 @@ python3 scripts/osv_scan.py                       # downloads the Maven OSV data
 python3 scripts/osv_scan.py /path/to/osv/db       # use an already unzipped database (one JSON per advisory)
 python3 scripts/osv_scan.py --coordinates deps.txt  # scan a file of group:artifact:version lines
 python3 scripts/test_osv_scan.py                  # unit tests for the scanner
+scripts/smoke_test.sh                             # start the packaged app under xvfb with some pathological documents
 ```
 
-The same scan runs in CI (`.github/workflows/build.yml`). Note that it covers the libraries Gradle resolves,
-not the JDK, Gradle itself, or the operating system.
+Exit status: `0` clean, `1` vulnerable dependencies found, `2` the scan could not be performed (missing
+database, download failure, bad coordinates file, Gradle failure). `limit` events and explicit `versions` lists
+are honoured, with Maven version ordering (checked against Maven's `ComparableVersion`, including the 3.9
+behaviour for trailing qualifiers such as `1.0` < `1.0-ga.1`).
+
+The same scan runs in CI (`.github/workflows/build.yml`) on every push to `main`, on pull requests, on demand and
+weekly (so new advisories are noticed). CI runs three jobs: the scanner tests plus the scan and a headless smoke
+test of the packaged app on Ubuntu, and tests plus the DMG on `macos-15`. Note that the scan covers the libraries
+Gradle resolves, not the JDK, Gradle itself, or the operating system.

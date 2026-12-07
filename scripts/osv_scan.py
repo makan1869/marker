@@ -31,6 +31,12 @@ from functools import cmp_to_key
 from pathlib import Path
 from typing import Iterable, Iterator
 
+
+
+class ScanError(Exception):
+    """The scan could not be performed (as opposed to: it ran and found vulnerabilities). Exit status 2."""
+
+
 OSV_MAVEN_ZIP = "https://osv-vulnerabilities.storage.googleapis.com/Maven/all.zip"
 
 # --------------------------------------------------------------------------------------------------
@@ -105,9 +111,12 @@ class _List:
 
     def compare(self, other) -> int:
         if other is None:
-            if not self.items:
-                return 0
-            return self.items[0].compare(None)
+            # Maven >= 3.9 (MNG-6964): the whole list is compared with "null", not just the first item.
+            for item in self.items:
+                result = item.compare(None)
+                if result != 0:
+                    return result
+            return 0
         if isinstance(other, _Int):
             return -1
         if isinstance(other, _Str):
@@ -191,7 +200,7 @@ def _is_maven(ecosystem: str | None) -> bool:
     return ecosystem == "Maven" or (ecosystem or "").startswith("Maven:")
 
 
-_EVENT_KINDS = ("introduced", "fixed", "last_affected")
+_EVENT_KINDS = ("introduced", "fixed", "last_affected")  # "limit" is handled separately
 
 
 def _event(event: dict) -> tuple[str, str]:
@@ -215,6 +224,10 @@ def _event_order(a: tuple[str, str], b: tuple[str, str]) -> int:
 
 def range_affects(events: list[dict], version: str) -> bool:
     """Evaluate one OSV ECOSYSTEM range (introduced / fixed / last_affected events) for `version`."""
+    # `limit` is an exclusive upper bound for the whole range: nothing at or above it is affected.
+    for event in events:
+        if "limit" in event and compare_versions(version, str(event["limit"])) >= 0:
+            return False
     ordered = sorted((_event(e) for e in events if any(k in e for k in _EVENT_KINDS)), key=cmp_to_key(_event_order))
     affected = False
     for kind, value in ordered:
@@ -231,7 +244,8 @@ def range_affects(events: list[dict], version: str) -> bool:
 
 
 def affected_entry_matches(entry: dict, version: str) -> bool:
-    if version in entry.get("versions", []):
+    # Compare with Maven ordering, not as strings: "1.0" and "1.0.0" are the same version.
+    if any(compare_versions(version, str(listed)) == 0 for listed in entry.get("versions", [])):
         return True
     for rng in entry.get("ranges", []):
         if rng.get("type") == "ECOSYSTEM" and range_affects(rng.get("events", []), version):
@@ -302,7 +316,7 @@ def obtain_database(path: str | None) -> tuple[Path, Path | None]:
     if path:
         directory = Path(path)
         if not directory.is_dir():
-            raise SystemExit(f"error: OSV database directory not found: {directory}")
+            raise ScanError(f"OSV database directory not found: {directory}")
         return directory, None
     tmp = Path(tempfile.mkdtemp(prefix="osv-maven-"))
     archive = tmp / "all.zip"
@@ -316,7 +330,7 @@ def obtain_database(path: str | None) -> tuple[Path, Path | None]:
             zf.extractall(target)  # zipfile strips absolute paths and ".." components
     except Exception as exc:  # network, TLS, corrupt archive ...
         shutil.rmtree(tmp, ignore_errors=True)
-        raise SystemExit(f"error: could not download the OSV database: {exc}")
+        raise ScanError(f"could not download the OSV database: {exc}")
     archive.unlink()
     return target, tmp
 
@@ -405,7 +419,7 @@ def read_coordinates_file(path: Path) -> set[tuple[str, str, str]]:
             continue
         parts = line.split(":")
         if len(parts) != 3 or not all(parts):
-            raise SystemExit(f"error: {path}:{number}: expected group:artifact:version, got {raw!r}")
+            raise ScanError(f"{path}:{number}: expected group:artifact:version, got {raw!r}")
         coordinates.add((parts[0], parts[1], parts[2]))
     return coordinates
 
@@ -417,7 +431,7 @@ def run_gradle(gradle: str, project_dir: Path, tasks: Iterable[str]) -> str:
     if result.returncode != 0:
         sys.stderr.write(result.stdout[-4000:])
         sys.stderr.write(result.stderr[-4000:])
-        raise SystemExit(f"error: gradle exited with status {result.returncode}")
+        raise ScanError(f"gradle exited with status {result.returncode}")
     return result.stdout
 
 
@@ -439,6 +453,18 @@ def collect_coordinates(args: argparse.Namespace) -> set[tuple[str, str, str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Runs the scan. Returns 0 (clean), 1 (vulnerabilities found) or 2 (the scan could not be performed)."""
+    try:
+        return _run(argv)
+    except ScanError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:  # unreadable coordinates file, gradle wrapper missing, ...
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("db", nargs="?", help="directory of unzipped OSV advisories (default: download)")
     parser.add_argument("--coordinates", metavar="FILE", help="file with one group:artifact:version per line")

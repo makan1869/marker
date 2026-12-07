@@ -218,8 +218,8 @@ class MarkdownParserTest {
     }
 
     @Test
-    fun anchorsAndMissingBaseDirAreBlocked() {
-        assertEquals(LinkTarget.Blocked, linkTarget("#section"))
+    fun anchorsAreInPageLinksAndMissingBaseDirIsBlocked() {
+        assertEquals(LinkTarget.Anchor("section"), linkTarget("#section"))
         assertEquals(LinkTarget.Blocked, linkTarget("other.md", baseDir = null))
     }
 

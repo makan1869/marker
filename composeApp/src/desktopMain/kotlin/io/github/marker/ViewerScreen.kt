@@ -7,10 +7,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +33,8 @@ import androidx.compose.ui.draganddrop.DragData
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.dragData
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import java.net.URI
 import java.nio.file.Path
@@ -32,11 +43,25 @@ import java.nio.file.Path
 @Composable
 fun ViewerScreen(
     content: ViewerContent,
+    listState: LazyListState,
+    snackbar: SnackbarHostState,
     onOpenRequest: () -> Unit,
     onFileDropped: (Path) -> Unit,
     onLinkClick: (LinkTarget) -> Unit,
+    reloading: Boolean = false,
 ) {
     var dragging by remember { mutableStateOf(false) }
+    var hoveredLink by remember { mutableStateOf<String?>(null) }
+    // A progress bar for slow reloads only appears if they take noticeably long (no flicker).
+    var showProgress by remember { mutableStateOf(false) }
+    LaunchedEffect(reloading) {
+        if (reloading) {
+            delay(300)
+            showProgress = true
+        } else {
+            showProgress = false
+        }
+    }
     val dropTarget = remember(onFileDropped) {
         object : DragAndDropTarget {
             override fun onEntered(event: DragAndDropEvent) { dragging = true }
@@ -66,23 +91,53 @@ fun ViewerScreen(
                 detail = "Choose File › Open… or drop a .md file onto this window.",
                 onOpenRequest = onOpenRequest,
             )
+            is ViewerContent.Loading -> Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator()
+                Text(
+                    "Opening ${content.path.fileName}…",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             is ViewerContent.Failed -> Message(
                 title = "Couldn’t open ${content.path.fileName}",
                 detail = content.message,
                 onOpenRequest = onOpenRequest,
             )
-            is ViewerContent.Loaded -> {
-                // Keyed by file so the scroll position survives live reloads but not switching documents.
-                val listState = remember(content.path) { LazyListState() }
-                MarkdownView(
-                    document = content.document,
-                    onLinkClick = onLinkClick,
-                    loadImage = ::loadLocalImage,
-                    listState = listState,
-                    modifier = Modifier.fillMaxSize(),
+            is ViewerContent.Loaded -> MarkdownView(
+                document = content.document,
+                onLinkClick = onLinkClick,
+                loadImage = ::loadLocalImage,
+                listState = listState,
+                onLinkHover = { hoveredLink = it },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (showProgress && content is ViewerContent.Loaded) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+        }
+        hoveredLink?.let { target ->
+            // Like a browser's status line: shows where the link under the pointer really goes.
+            Surface(
+                modifier = Modifier.align(Alignment.BottomStart).widthIn(max = 640.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(topEnd = 6.dp),
+                tonalElevation = 4.dp,
+            ) {
+                Text(
+                    target,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
         }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         if (dragging) {
             Box(Modifier.fillMaxSize().padding(8.dp).border(3.dp, MaterialTheme.colorScheme.primary))
         }

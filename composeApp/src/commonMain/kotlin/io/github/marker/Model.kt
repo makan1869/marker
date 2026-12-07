@@ -1,7 +1,12 @@
 package io.github.marker
 
-/** A parsed markdown document: a flat list of top-level blocks. */
-data class MarkdownDocument(val blocks: List<Block>)
+/**
+ * A parsed markdown document: a flat list of top-level blocks.
+ *
+ * [anchors] maps GitHub-style heading slugs (`my-heading`, `my-heading-1`, ...) to the index in [blocks] of the
+ * top-level block that contains the heading, so `#anchor` links can scroll to it.
+ */
+data class MarkdownDocument(val blocks: List<Block>, val anchors: Map<String, Int> = emptyMap())
 
 sealed interface Block {
     data class Heading(val level: Int, val content: List<Inline>) : Block
@@ -38,11 +43,14 @@ sealed interface Inline {
      * directory) may be loaded; otherwise [alt] is shown as a placeholder.
      */
     data class Image(val alt: String, val url: String, val localPath: String?) : Inline
+
+    /** A footnote reference such as `[^1]`; [label] is the text after the caret. Rendered as superscript text. */
+    data class FootnoteRef(val label: String) : Inline
     data object HardBreak : Inline
     data object SoftBreak : Inline
 }
 
-/** What happens when a link is activated. Only [External] and [Document] ever do anything. */
+/** What happens when a link is activated. Only [External], [Document] and [Anchor] ever do anything. */
 sealed interface LinkTarget {
     /** An `http`, `https` or `mailto` URL to hand to the system. */
     data class External(val url: String) : LinkTarget
@@ -50,6 +58,9 @@ sealed interface LinkTarget {
     /** A relative link to another markdown file, resolved to a normalized path. */
     data class Document(val path: String) : LinkTarget
 
-    /** Anything else (unsafe scheme, in-page anchor, unresolvable): rendered as plain text. */
+    /** A `#fragment` link to a heading of the current document; [slug] is lower-case and percent-decoded. */
+    data class Anchor(val slug: String) : LinkTarget
+
+    /** Anything else (unsafe scheme, unresolvable): rendered as plain text. */
     data object Blocked : LinkTarget
 }

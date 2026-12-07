@@ -1,6 +1,7 @@
 package io.github.marker
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -96,6 +97,91 @@ class FileLoadingTest {
         Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 9000))
         delay(100)
         assertEquals(before, calls)
+    }
+
+    // ---- robustness against pathological input ----
+
+    private fun write(name: String, text: String): Path = dir.resolve(name).also { it.writeText(text) }
+
+    @Test
+    fun deeplyNestedQuotesFailGracefullyInsteadOfOverflowingTheStack() = runBlocking<Unit> {
+        for (md in listOf(">".repeat(3000) + " a", ">".repeat(20000), ">".repeat(100_000))) {
+            val failed = assertIs<ViewerContent.Failed>(loadMarkdown(write("q.md", md)))
+            assertTrue(failed.message.contains("nests"), failed.message)
+        }
+    }
+
+    @Test
+    fun deeplyNestedListsFailGracefully() = runBlocking<Unit> {
+        val md = (0 until 2000).joinToString("\n") { " ".repeat(it * 2) + "- item" }
+        assertIs<ViewerContent.Failed>(loadMarkdown(write("l.md", md)))
+    }
+
+    @Test
+    fun moderatelyDeepQuotesStillLoad() = runBlocking<Unit> {
+        val loaded = assertIs<ViewerContent.Loaded>(loadMarkdown(write("q50.md", ">".repeat(50) + " deep")))
+        assertEquals(1, loaded.document.blocks.size)
+    }
+
+    @Test
+    fun timeoutBecomesFailedStateButCancellationPropagates() = runBlocking<Unit> {
+        val failed = assertIs<ViewerContent.Failed>(loadMarkdown(write("x.md", "# ok"), timeoutMillis = 0))
+        assertTrue(failed.message.contains("longer"), failed.message)
+        val job = launch(Dispatchers.Default) { loadMarkdown(write("c.md", "*a ".repeat(100_000))) }
+        delay(100)
+        job.cancel()
+        withTimeout(5000) { job.join() }
+        assertTrue(job.isCancelled)
+    }
+
+    @Test
+    fun slowParseTimesOutWithAnErrorAndTheParserThreadStops() = runBlocking<Unit> {
+        val file = write("slow.md", "~~a ".repeat(100_000))
+        val started = System.nanoTime()
+        val failed = assertIs<ViewerContent.Failed>(loadMarkdown(file, timeoutMillis = 300))
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(failed.message.contains("longer"), failed.message)
+        assertTrue(elapsedMs < 3000, "returned after $elapsedMs ms")
+        // The abandoned parse notices the cancellation token and ends.
+        val deadline = System.currentTimeMillis() + 15_000
+        while (parserThreads() > 0 && System.currentTimeMillis() < deadline) delay(100)
+        assertEquals(0, parserThreads(), "parser thread still running")
+    }
+
+    private fun parserThreads() = Thread.getAllStackTraces().keys.count { it.name == "marker-parser" && it.isAlive }
+
+    @Test
+    fun cancellingTheLoadAbandonsTheParse() = runBlocking<Unit> {
+        val file = write("slow2.md", "*a ".repeat(100_000))
+        val job = launch(Dispatchers.Default) { loadMarkdown(file) }
+        delay(300)
+        job.cancel()
+        withTimeout(3000) { job.join() }
+        val deadline = System.currentTimeMillis() + 15_000
+        while (parserThreads() > 0 && System.currentTimeMillis() < deadline) delay(100)
+        assertEquals(0, parserThreads(), "parser thread still running")
+    }
+
+    @Test
+    fun transientMissingFileIsRetriedOnce() = runBlocking<Unit> {
+        val file = dir.resolve("atomic.md")
+        val loading = async(Dispatchers.Default) { loadMarkdownWithRetry(file, retryDelayMillis = 400) }
+        delay(100)
+        file.writeText("# back") // the file reappears within the retry delay
+        assertIs<ViewerContent.Loaded>(loading.await())
+        assertIs<ViewerContent.Failed>(loadMarkdownWithRetry(dir.resolve("never.md"), retryDelayMillis = 10))
+    }
+
+    @Test
+    fun nestingEstimate() {
+        assertTrue(excessiveNesting(">".repeat(101) + " a"))
+        assertTrue(!excessiveNesting(">".repeat(100) + " a"))
+        assertTrue(excessiveNesting((0 until 300).joinToString("\n") { " ".repeat(it * 2) + "- x" }))
+        assertTrue(excessiveNesting("> ".repeat(60) + "- ".repeat(60) + "x"))
+        assertTrue(!excessiveNesting("```\n" + ">".repeat(5000) + "\n```"))
+        assertTrue(!excessiveNesting("a > b > c\n- one\n  - two\n1. x\n    code"))
+        assertTrue(!excessiveNesting("    ".repeat(500) + "code"))
+        assertTrue(!excessiveNesting("-----\n***\n**bold** text\n2020. year"))
     }
 
     private suspend fun delay(ms: Long) = withContext(Dispatchers.IO) { Thread.sleep(ms) }
