@@ -55,8 +55,11 @@ sealed interface LinkTarget {
     /** An `http`, `https` or `mailto` URL to hand to the system. */
     data class External(val url: String) : LinkTarget
 
-    /** A relative link to another markdown file, resolved to a normalized path. */
-    data class Document(val path: String) : LinkTarget
+    /**
+     * A relative link to another markdown file, resolved to a normalized path. [fragment] is the lower-case,
+     * percent-decoded heading slug after `#`, if the link has one.
+     */
+    data class Document(val path: String, val fragment: String? = null) : LinkTarget
 
     /** A `#fragment` link to a heading of the current document; [slug] is lower-case and percent-decoded. */
     data class Anchor(val slug: String) : LinkTarget

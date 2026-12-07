@@ -52,4 +52,50 @@ class ViewerStateTest {
         assertFalse(isZoomInKey(androidx.compose.ui.input.key.Key.Equals, shift = false))
         assertFalse(isZoomInKey(androidx.compose.ui.input.key.Key.Minus, shift = true))
     }
+
+    @Test
+    fun anAnchorIsRemembered_untilTheDocumentIsShown() {
+        val state = ViewerState()
+        val a = Path.of("/docs/a.md").toAbsolutePath()
+        val b = Path.of("/docs/b.md").toAbsolutePath()
+        state.open(a)
+        assertEquals(null, state.pendingAnchor)
+        state.open(b, anchor = "intro")
+        assertEquals("intro", state.pendingAnchor)
+        // Same document again with a fragment (`[x](b.md#other)` inside b.md): no reload, just a new anchor.
+        val content = state.content
+        state.open(b, anchor = "other")
+        assertEquals("other", state.pendingAnchor)
+        assertEquals(content, state.content)
+        state.back()
+        assertEquals(null, state.pendingAnchor)
+        state.open(b)
+        assertEquals(null, state.pendingAnchor)
+    }
+
+    @Test
+    fun openingAFileThatIsAlreadyOpenFocusesItsWindow() {
+        val a = ViewerState().also { it.open(Path.of("/docs/a.md")) }
+        val b = ViewerState().also { it.open(Path.of("/docs/b.md")) }
+        val windows = mutableListOf(a, b)
+        assertTrue(windows.openOrFocus(Path.of("/docs/x/../b.md")))
+        assertEquals(2, windows.size)
+        assertEquals(0, a.focusRequests)
+        assertEquals(1, b.focusRequests)
+    }
+
+    @Test
+    fun openingANewFileReusesAnEmptyWindowOtherwiseCreatesOne() {
+        val empty = ViewerState()
+        val busy = ViewerState().also { it.open(Path.of("/docs/a.md")) }
+        val windows = mutableListOf(busy, empty)
+        assertTrue(windows.openOrFocus(Path.of("/docs/c.md")))
+        assertEquals(2, windows.size)
+        assertEquals(Path.of("/docs/c.md").toAbsolutePath(), empty.path)
+        var created = 0
+        assertTrue(windows.openOrFocus(Path.of("/docs/d.md")) { ViewerState(cascadeIndex = ++created) })
+        assertEquals(3, windows.size)
+        assertEquals(1, windows.last().cascadeIndex)
+        assertEquals(Path.of("/docs/d.md").toAbsolutePath(), windows.last().path)
+    }
 }

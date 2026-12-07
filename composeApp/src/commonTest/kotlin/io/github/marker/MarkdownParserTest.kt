@@ -229,7 +229,7 @@ class MarkdownParserTest {
         assertEquals(LinkTarget.Document("/docs/sub/page.markdown"), linkTarget("./sub/page.markdown"))
         assertEquals(LinkTarget.Document("/other/readme.md"), linkTarget("../other/readme.md"))
         assertEquals(LinkTarget.Document("/docs/a b.md"), linkTarget("a%20b.md"))
-        assertEquals(LinkTarget.Document("/docs/other.md"), linkTarget("other.md#intro"))
+        assertEquals(LinkTarget.Document("/docs/other.md", "intro"), linkTarget("other.md#intro"))
     }
 
     @Test

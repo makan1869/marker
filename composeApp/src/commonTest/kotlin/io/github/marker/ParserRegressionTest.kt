@@ -188,14 +188,85 @@ class ParserRegressionTest {
 
     @Test
     fun deepListsAreFlattenedBeyondTheRenderLimit() {
-        val md = (0 until 70).joinToString("\n") { " ".repeat(it * 2) + "- item $it" }
-        var levels = 0
+        val total = 70
+        val md = (0 until total).joinToString("\n") { " ".repeat(it * 2) + "- item $it" }
         var blocks: List<Block> = parse(md).blocks
-        while (true) {
-            val list = blocks.filterIsInstance<Block.ListBlock>().firstOrNull() ?: break
-            levels++
-            blocks = list.items.first().blocks
+        for (level in 0 until MAX_RENDER_DEPTH) {
+            val list = assertIs<Block.ListBlock>(blocks.single(), "level $level")
+            val item = list.items.single()
+            val first = assertIs<Block.Paragraph>(item.blocks.first())
+            assertEquals("item $level", plainText(first.content))
+            if (level < MAX_RENDER_DEPTH - 1) {
+                assertEquals(2, item.blocks.size, "level $level")
+                blocks = listOf(item.blocks[1])
+            } else {
+                // Everything deeper is merged into the last kept item, in order, as plain paragraphs.
+                val merged = item.blocks.map { plainText(assertIs<Block.Paragraph>(it).content) }
+                assertEquals((level until total).map { "item $it" }, merged)
+            }
         }
-        assertTrue(levels in 1..MAX_RENDER_DEPTH, "levels=$levels")
+    }
+
+    @Test
+    fun deepBlockQuotesAreFlattenedBeyondTheRenderLimit() {
+        var blocks: List<Block> = parse(">".repeat(MAX_RENDER_DEPTH + 20) + " deep").blocks
+        repeat(MAX_RENDER_DEPTH) { blocks = assertIs<Block.BlockQuote>(blocks.single()).children }
+        assertEquals("deep", paragraphText(blocks.single()))
+    }
+
+    // ---- inline nesting ----
+
+    /** Deepest nesting of emphasis / strong / strikethrough / link in [inlines]. */
+    private fun inlineDepth(inlines: List<Inline>): Int = inlines.maxOfOrNull {
+        when (it) {
+            is Inline.Emphasis -> 1 + inlineDepth(it.children)
+            is Inline.Strong -> 1 + inlineDepth(it.children)
+            is Inline.Strikethrough -> 1 + inlineDepth(it.children)
+            is Inline.Link -> 1 + inlineDepth(it.children)
+            else -> 0
+        }
+    } ?: 0
+
+    @Test
+    fun deeplyNestedClosedEmphasisIsFlattenedWithoutLosingText() {
+        for ((open, close) in listOf("*a " to "a* ", "**a " to "a** ", "~~a " to "a~~ ")) {
+            val levels = 200
+            val paragraph = assertIs<Block.Paragraph>(blocks(open.repeat(levels) + close.repeat(levels)).single())
+            assertEquals(MAX_INLINE_DEPTH, inlineDepth(paragraph.content), open)
+            val text = plainText(paragraph.content)
+            assertEquals(2 * levels, text.count { it == 'a' }, open)
+            assertTrue(text.none { it == '*' || it == '~' }, "markers leaked: $open")
+        }
+    }
+
+    @Test
+    fun nestingWithinTheCapIsKept() {
+        val levels = MAX_INLINE_DEPTH
+        val paragraph = assertIs<Block.Paragraph>(blocks("*a ".repeat(levels) + "a* ".repeat(levels)).single())
+        assertEquals(levels, inlineDepth(paragraph.content))
+    }
+
+    @Test
+    fun linksInsideDeepEmphasisKeepTheirTextWhenFlattened() {
+        val levels = MAX_INLINE_DEPTH + 10
+        val md = "*a ".repeat(levels) + "[label](other.md)" + " a*".repeat(levels)
+        val paragraph = assertIs<Block.Paragraph>(blocks(md).single())
+        assertTrue(inlineDepth(paragraph.content) <= MAX_INLINE_DEPTH)
+        assertTrue("label" in plainText(paragraph.content))
+    }
+
+    @Test
+    fun headingSlugIgnoresInlineHtmlAndHandlesSupplementaryCharacters() {
+        assertEquals("x", githubSlug("<b>x</b>"))
+        assertEquals("x", parse("# <b>x</b>").anchors.keys.single())
+        // A lone "<" that does not start a tag stays in the text (and is then dropped as punctuation).
+        assertEquals("a--b", githubSlug("a < b"))
+        // Letters outside the BMP survive and are lower-cased by code point (Deseret capital long I).
+        assertEquals("\uD801\uDC28bc", githubSlug("\uD801\uDC00bc"))
+        // Mathematical bold capital A is a letter without a lower-case form: kept as it is.
+        assertEquals("\uD835\uDC00bc", githubSlug("\uD835\uDC00bc"))
+        assertEquals("½-cup", githubSlug("½ cup"))
+        assertEquals("a_b", githubSlug("a_b"))
+        assertEquals("日本語-test", githubSlug("日本語 Test!"))
     }
 }

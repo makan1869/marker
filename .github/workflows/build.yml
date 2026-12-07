@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # The event name keeps a scheduled run from sharing (and being cancelled by or queued behind) a push's group.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,8 +41,8 @@ jobs:
       - name: Dependency vulnerability scan (OSV)
         run: python3 scripts/osv_scan.py
 
-  # Starts the packaged app under a virtual display with a normal and a pathological document, and fails if
-  # the process dies or logs an uncaught exception.
+  # Starts the packaged app under a virtual display with a normal and several pathological documents, and fails if
+  # the process dies, logs an uncaught exception, or does not report the documents as loaded.
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -66,8 +67,10 @@ jobs:
       - name: Smoke test
         run: scripts/smoke_test.sh
 
-  # Tests, the unsigned DMG (Apple Silicon: macos-15 runners are arm64, so the DMG is arm64-only).
+  # Tests, the unsigned DMG (Apple Silicon: macos-15 runners are arm64, so the DMG is arm64-only). A DMG is only
+  # produced when the dependency scan and the smoke test passed.
   build:
+    needs: [scan, smoke]
     if: github.event_name != 'schedule'
     runs-on: macos-15
     timeout-minutes: 45

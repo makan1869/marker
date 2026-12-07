@@ -113,4 +113,60 @@ class RenderingTest {
             scene.close()
         }
     }
+
+    @Test
+    fun deeplyNestedClosedEmphasisRendersWithoutOverflowingTheStack() {
+        // 5000 levels of closed emphasis: the parser handles it, the renderer used to recurse once per level.
+        val md = "*a ".repeat(5000) + "a* ".repeat(5000)
+        val document = runBlocking { parseGuarded(md, null, 60_000) }
+        // Renders on this (ordinary, small) test thread: it must not throw StackOverflowError.
+        val millis = renderMillis(document)
+        assertTrue(millis < 20_000, "rendered in $millis ms")
+    }
+
+    @Test
+    fun deeplyNestedStrongStrikethroughAndLinksRender() {
+        val md = "**a ~~b ".repeat(2000) + "[c](x.md)" + " b~~ a**".repeat(2000)
+        val document = runBlocking { parseGuarded(md, "/docs", 60_000) }
+        assertTrue(renderMillis(document) < 20_000)
+    }
+
+    @Test
+    fun anUnchangedImageIsNotReloadedWhilePolling() {
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        val version = java.util.concurrent.atomic.AtomicReference<Any?>("v1")
+        val doc = parseMarkdown("![x](a.png)", "/docs")
+        val scene = ImageComposeScene(900, 400, Density(1f)) {
+            MarkerTheme {
+                MarkdownView(
+                    doc,
+                    onLinkClick = {},
+                    loadImage = { loads.incrementAndGet(); ImageResult.Unavailable("test") },
+                    imageVersion = { version.get() },
+                    imageRefreshMillis = 20,
+                )
+            }
+        }
+        try {
+            var t = 0L
+            fun renderFor(millis: Long) {
+                val end = System.currentTimeMillis() + millis
+                while (System.currentTimeMillis() < end) {
+                    scene.render(t)
+                    t += 16_000_000L
+                    Thread.sleep(10)
+                }
+            }
+            renderFor(1000) // dozens of poll intervals
+            assertEquals(1, loads.get(), "an unchanged file must not be loaded again")
+            version.set("v2")
+            var waited = 0
+            while (loads.get() < 2 && waited < 100) { renderFor(100); waited++ }
+            assertEquals(2, loads.get(), "a changed file is loaded again")
+            renderFor(500)
+            assertEquals(2, loads.get())
+        } finally {
+            scene.close()
+        }
+    }
 }

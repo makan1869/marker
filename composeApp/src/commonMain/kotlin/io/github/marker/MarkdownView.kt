@@ -76,12 +76,38 @@ sealed interface ImageResult {
     data class Unavailable(val reason: String) : ImageResult
 }
 
+/**
+ * The link description shown in the status line, reported through [report]. [clear] only takes effect while the
+ * status still shows the description it is called for, so a pointer handler that is torn down (or sees the
+ * pointer leave) late cannot wipe the description of the link the pointer has meanwhile moved onto.
+ */
+internal class HoverStatus(private val report: (String?) -> Unit) {
+    private var shown: String? = null
+
+    fun set(description: String?) {
+        shown = description
+        report(description)
+    }
+
+    fun clear(description: String?) {
+        if (description != null && shown == description) set(null)
+    }
+}
+
 @Immutable
 private class MarkdownContext(
     val onLinkClick: (LinkTarget) -> Unit,
-    val onLinkHover: (String?) -> Unit,
+    reportHover: (String?) -> Unit,
     val loadImage: suspend (path: String) -> ImageResult,
-)
+    val imageVersion: suspend (path: String) -> Any?,
+    val imageRefreshMillis: Long,
+) {
+    private val hover = HoverStatus(reportHover)
+
+    fun onLinkHover(description: String?) = hover.set(description)
+
+    fun clearHover(description: String?) = hover.clear(description)
+}
 
 private val LocalMarkdownContext = compositionLocalOf<MarkdownContext> { error("No MarkdownContext") }
 
@@ -93,7 +119,7 @@ private const val IMAGE_REFRESH_MILLIS = 1500L
 /** What to show for a link: the real target, as in a browser's status line. Null for inert links. */
 fun linkDescription(target: LinkTarget): String? = when (target) {
     is LinkTarget.External -> target.url
-    is LinkTarget.Document -> target.path
+    is LinkTarget.Document -> target.path + (target.fragment?.let { "#$it" } ?: "")
     is LinkTarget.Anchor -> "#" + target.slug
     LinkTarget.Blocked -> null
 }
@@ -110,8 +136,10 @@ suspend fun scrollToAnchor(document: MarkdownDocument, slug: String, listState: 
 
 /**
  * Renders a [MarkdownDocument]. Text is selectable. [loadImage] is asked only for local files; remote
- * images are never requested. [onLinkHover] receives the real target of the link under the pointer (or null).
- * `#anchor` links scroll to the matching heading and are not forwarded to [onLinkClick].
+ * images are never requested. [imageVersion] is a cheap check (e.g. modification time and size) used to poll visible
+ * images every [imageRefreshMillis]: [loadImage] is only called again when the returned value changes (a null
+ * result means "unknown" and always reloads). [onLinkHover] receives the real target of the link under the pointer
+ * (or null). `#anchor` links scroll to the matching heading and are not forwarded to [onLinkClick].
  */
 @Composable
 fun MarkdownView(
@@ -121,10 +149,12 @@ fun MarkdownView(
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     onLinkHover: (String?) -> Unit = {},
+    imageVersion: suspend (path: String) -> Any? = { null },
+    imageRefreshMillis: Long = IMAGE_REFRESH_MILLIS,
 ) {
     val scope = rememberCoroutineScope()
     val currentDocument by rememberUpdatedState(document)
-    val context = remember(onLinkClick, onLinkHover, loadImage, listState, scope) {
+    val context = remember(onLinkClick, onLinkHover, loadImage, imageVersion, imageRefreshMillis, listState, scope) {
         MarkdownContext(
             onLinkClick = { target ->
                 if (target is LinkTarget.Anchor) {
@@ -133,8 +163,10 @@ fun MarkdownView(
                     onLinkClick(target)
                 }
             },
-            onLinkHover = onLinkHover,
+            reportHover = onLinkHover,
             loadImage = loadImage,
+            imageVersion = imageVersion,
+            imageRefreshMillis = imageRefreshMillis,
         )
     }
     CompositionLocalProvider(LocalMarkdownContext provides context) {
@@ -276,10 +308,10 @@ private fun MdText(
     val hasLinks = remember(text) { text.getLinkAnnotations(0, text.length).isNotEmpty() }
     val hover = if (hasLinks) {
         Modifier.pointerInput(text, context) {
-            var shown = false
+            var current: String? = null // what this text last reported
             fun show(description: String?) {
-                if (description != null || shown) context.onLinkHover(description)
-                shown = description != null
+                if (description != null) context.onLinkHover(description) else context.clearHover(current)
+                current = description
             }
             try {
                 awaitPointerEventScope {
@@ -324,12 +356,12 @@ private fun Modifier.hoverDescription(context: MarkdownContext, description: Str
                 while (true) {
                     when (awaitPointerEvent(PointerEventPass.Initial).type) {
                         PointerEventType.Enter -> context.onLinkHover(description)
-                        PointerEventType.Exit -> context.onLinkHover(null)
+                        PointerEventType.Exit -> context.clearHover(description)
                     }
                 }
             }
         } finally {
-            context.onLinkHover(null)
+            context.clearHover(description)
         }
     }
 
@@ -533,14 +565,19 @@ private fun TableView(table: Block.Table) {
 private fun PictureView(picture: Segment.Picture) {
     val context = LocalMarkdownContext.current
     val image = picture.image
-    // Re-checked periodically while visible: the loader caches decoded bitmaps by (path, mtime, size), so an
-    // unchanged file costs one stat call and an edited one is decoded again.
+    // Re-checked periodically while visible, but only with a cheap version check (modification time and size):
+    // nothing is loaded and no new state value is produced unless the file changed.
     val result by produceState<ImageResult?>(null, image.localPath, context) {
         val path = image.localPath ?: return@produceState
+        var seen: Any? = context.imageVersion(path) // taken before loading, so a change in between is noticed
+        value = context.loadImage(path)
         while (true) {
+            delay(context.imageRefreshMillis)
+            val version = context.imageVersion(path)
+            if (version != null && version == seen) continue
+            seen = version
             val latest = context.loadImage(path)
             if (latest != value) value = latest
-            delay(IMAGE_REFRESH_MILLIS)
         }
     }
     val description = picture.link?.let(::linkDescription)

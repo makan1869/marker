@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ApplicationScope
 import androidx.compose.ui.window.MenuBar
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,23 @@ private fun shortcut(key: Key) = KeyShortcut(key, meta = isMac, ctrl = !isMac)
 private const val MIN_ZOOM = 0.5f
 private const val MAX_ZOOM = 3f
 private const val ZOOM_STEP = 1.1f
+
+/** New windows are offset by [CASCADE_OFFSET_DP] per step, wrapping after [CASCADE_STEPS] windows. */
+private const val CASCADE_STEPS = 8
+private const val CASCADE_OFFSET_DP = 28
+
+/**
+ * With `-Dmarker.smoke=true` (used by scripts/smoke_test.sh) prints one line to stderr once a document has been
+ * parsed, so the smoke test can tell "shown" from "silently stuck or failed".
+ */
+private fun reportForSmokeTest(path: Path, content: ViewerContent) {
+    if (System.getProperty("marker.smoke") != "true") return
+    when (content) {
+        is ViewerContent.Loaded -> System.err.println("Marker: loaded ${path.fileName} (${content.document.blocks.size} blocks)")
+        is ViewerContent.Failed -> System.err.println("Marker: failed ${path.fileName}: ${content.message}")
+        else -> Unit
+    }
+}
 
 /**
  * True for Cmd/Ctrl + "+" typed the usual way (Shift + "=") or on the numeric keypad. Plain Cmd/Ctrl + "="
@@ -68,14 +86,17 @@ fun main(args: Array<String>) {
         // One window per document opened from outside (Finder, command line); links and the Open dialog
         // navigate inside the window they were used in. An untouched empty window is reused.
         val windows = remember { mutableStateListOf(ViewerState()) }
+        val openedWindows = remember { intArrayOf(1) }
 
         LaunchedEffect(Unit) {
             for (requested in openRequests) {
-                val empty = windows.firstOrNull { it.path == null }
-                if (empty != null) {
-                    empty.open(requested)
-                } else {
-                    windows += ViewerState().also { it.open(requested) }
+                val opened = windows.openOrFocus(requested) {
+                    ViewerState(cascadeIndex = openedWindows[0]++ % CASCADE_STEPS)
+                }
+                if (!opened) {
+                    val message = "Couldn’t open ${requested.toString().printable()}"
+                    val host = windows.lastOrNull()
+                    if (host != null) launch { host.snackbar.showSnackbar(message) } else System.err.println(message)
                 }
             }
         }
@@ -105,7 +126,9 @@ private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Uni
             watchFile(current) {
                 state.loading = true
                 try {
-                    state.content = loadMarkdownWithRetry(current)
+                    val loaded = loadMarkdownWithRetry(current)
+                    state.content = loaded
+                    reportForSmokeTest(current, loaded)
                 } finally {
                     state.loading = false
                 }
@@ -120,6 +143,16 @@ private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Uni
         onDispose { current?.let { state.saveScroll(it, listState) } }
     }
 
+    // `other.md#heading` links: scroll to the heading once the new document has loaded.
+    val content = state.content
+    LaunchedEffect(content, state.pendingAnchor) {
+        val anchor = state.pendingAnchor
+        if (anchor != null && content is ViewerContent.Loaded) {
+            state.pendingAnchor = null
+            scrollToAnchor(content.document, anchor, listState)
+        }
+    }
+
     val onLinkClick: (LinkTarget) -> Unit = remember(state) {
         { target ->
             when (target) {
@@ -129,7 +162,7 @@ private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Uni
                 }
                 is LinkTarget.Document -> scope.launch {
                     val path = runCatching { Path.of(target.path) }.getOrNull()
-                    if (path == null || !state.open(path)) state.snackbar.showSnackbar("Couldn’t open ${target.path.printable()}")
+                    if (path == null || !state.open(path, anchor = target.fragment)) state.snackbar.showSnackbar("Couldn’t open ${target.path.printable()}")
                 }
                 is LinkTarget.Anchor, LinkTarget.Blocked -> Unit // anchors are handled by the markdown view
             }
@@ -139,7 +172,14 @@ private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Uni
     Window(
         onCloseRequest = onClose,
         title = current?.fileName?.toString() ?: "Marker",
-        state = rememberWindowState(size = DpSize(1000.dp, 800.dp)),
+        state = rememberWindowState(
+            position = if (state.cascadeIndex == 0) {
+                WindowPosition.PlatformDefault
+            } else {
+                WindowPosition((80 + CASCADE_OFFSET_DP * state.cascadeIndex).dp, (80 + CASCADE_OFFSET_DP * state.cascadeIndex).dp)
+            },
+            size = DpSize(1000.dp, 800.dp),
+        ),
         onKeyEvent = { event: KeyEvent ->
             val modifier = if (isMac) event.isMetaPressed else event.isCtrlPressed
             if (event.type == KeyEventType.KeyDown && modifier && isZoomInKey(event.key, event.isShiftPressed)) {
@@ -150,6 +190,14 @@ private fun ApplicationScope.ViewerWindow(state: ViewerState, onClose: () -> Uni
             }
         },
     ) {
+        // Bring this window to the front when its file is opened again from outside.
+        LaunchedEffect(state.focusRequests) {
+            if (state.focusRequests > 0) {
+                if (window.extendedState and java.awt.Frame.ICONIFIED != 0) window.extendedState = java.awt.Frame.NORMAL
+                window.toFront()
+                window.requestFocus()
+            }
+        }
         val openDialog: () -> Unit = {
             val chosen = chooseFile(window)
             if (chosen != null && !state.open(chosen)) {

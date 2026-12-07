@@ -152,6 +152,13 @@ class RangeMatching(unittest.TestCase):
         self.assertFalse(s.range_affects(with_fix, "1.5"))
         self.assertFalse(s.range_affects(with_fix, "9.0"))
 
+    def test_several_limit_events_use_the_most_restrictive(self):
+        for limits in (("3.0", "2.0"), ("2.0", "3.0")):  # order must not matter
+            ev = self.events(("introduced", "1.0"), ("limit", limits[0]), ("limit", limits[1]))
+            self.assertTrue(s.range_affects(ev, "1.5"), limits)
+            self.assertFalse(s.range_affects(ev, "2.0"), limits)
+            self.assertFalse(s.range_affects(ev, "2.5"), limits)
+
     def test_non_ecosystem_ranges_are_ignored(self):
         entry = {"ranges": [{"type": "GIT", "events": self.events(("introduced", "0"))}]}
         self.assertFalse(s.affected_entry_matches(entry, "1.0"))
@@ -317,6 +324,19 @@ class MainExitCodes(unittest.TestCase):
         code, out, _ = self.run_main(str(self.db), "--gradle", str(fake), "--project-dir", str(self.tmp))
         self.assertEqual(code, 1)
         self.assertIn("org.bad:lib:1.0", out)
+
+    def test_unexpected_exception_exits_2_with_traceback(self):
+        original = s.collect_coordinates
+
+        def boom(args):
+            raise RuntimeError("kaboom")
+
+        s.collect_coordinates = boom
+        self.addCleanup(setattr, s, "collect_coordinates", original)
+        code, _, err = self.run_main(str(self.db), "--coordinates", self.coordinates("org.a:b:1"))
+        self.assertEqual(code, 2)
+        self.assertIn("Traceback", err)
+        self.assertIn("kaboom", err)
 
     def test_download_failure_exits_2(self):
         original = s.OSV_MAVEN_ZIP

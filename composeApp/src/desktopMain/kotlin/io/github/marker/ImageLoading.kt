@@ -1,6 +1,6 @@
 package io.github.marker
 
-import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -8,8 +8,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
+import org.jetbrains.skia.ImageInfo
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
@@ -35,11 +37,15 @@ internal fun imageSizeProblem(width: Int, height: Int): String? = when {
 
 /**
  * Loads local images for display. Dimensions are read from the file header before anything is decoded, decoded
- * bitmaps are kept in a small LRU cache keyed by (path, modification time, size) so scrolling and re-checks do
- * not decode again, and at most [concurrentDecodes] images are decoded at the same time.
+ * bitmaps are kept in an LRU cache (bounded by entry count and by total pixels) keyed by (path, modification
+ * time, size) so scrolling and re-checks do not decode again, and at most [concurrentDecodes] images are decoded
+ * at the same time. Pixels are decoded eagerly inside the decode permit, never lazily on the UI thread.
+ *
+ * Only successful decodes and permanent refusals (an image that is too large) are cached; failures that may be
+ * transient (unreadable or half-written files, running out of memory) are retried by the next call.
  */
 class ImageCache(
-    private val maxEntries: Int = 32,
+    private val maxEntries: Int = 256,
     private val maxPixels: Long = 64_000_000L, // 256 MB of RGBA pixels
     concurrentDecodes: Int = 2,
 ) {
@@ -94,9 +100,9 @@ class ImageCache(
         try {
             return lock.withLock {
                 cached(key) ?: decodePermits.withPermit {
-                    val (result, pixels) = withContext(Dispatchers.IO) { decode(file) }
-                    store(key, result, pixels)
-                    result
+                    val decoded = withContext(Dispatchers.IO) { decode(file) }
+                    if (decoded.cacheable) store(key, decoded.result, decoded.pixels)
+                    decoded.result
                 }
             }
         } finally {
@@ -104,24 +110,49 @@ class ImageCache(
         }
     }
 
-    private fun decode(file: Path): Pair<ImageResult, Long> = try {
+    private class Decoded(val result: ImageResult, val pixels: Long = 0L, val cacheable: Boolean = false)
+
+    private fun decode(file: Path): Decoded = try {
         val bytes = Files.readAllBytes(file)
-        val (width, height) = Data.makeFromBytes(bytes).use { data ->
-            Codec.makeFromData(data).use { codec -> codec.width to codec.height }
-        }
-        val problem = imageSizeProblem(width, height)
-        if (problem != null) {
-            ImageResult.Unavailable(problem) to 0L
-        } else {
-            val bitmap = org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-            ImageResult.Loaded(bitmap) to width.toLong() * height
+        Data.makeFromBytes(bytes).use { data ->
+            Codec.makeFromData(data).use { codec ->
+                val problem = imageSizeProblem(codec.width, codec.height)
+                if (problem != null) {
+                    Decoded(ImageResult.Unavailable(problem), cacheable = true) // permanent: the file is what it is
+                } else {
+                    // Decode the pixels now (here, inside the permit and off the UI thread). An encoded
+                    // Image would defer decoding to the first draw.
+                    val bitmap = Bitmap()
+                    bitmap.allocPixels(ImageInfo.makeN32Premul(codec.width, codec.height))
+                    codec.readPixels(bitmap)
+                    bitmap.setImmutable()
+                    Decoded(ImageResult.Loaded(bitmap.asComposeImageBitmap()), bitmap.width.toLong() * bitmap.height, cacheable = true)
+                }
+            }
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: OutOfMemoryError) {
-        ImageResult.Unavailable("not enough memory to show this image") to 0L
+        Decoded(ImageResult.Unavailable("not enough memory to show this image"))
     } catch (e: Exception) {
-        ImageResult.Unavailable("image could not be decoded") to 0L
+        Decoded(ImageResult.Unavailable("image could not be decoded"))
+    }
+}
+
+/** Identifies a version of an image file; equal stamps mean the file has not changed (see [localImageStamp]). */
+data class ImageStamp(val modifiedMillis: Long, val size: Long)
+
+private val MISSING_IMAGE = ImageStamp(-1, -1)
+
+/** Modification time and size of the image at [path]: a single cheap stat call, no decoding. */
+suspend fun localImageStamp(path: String): ImageStamp = withContext(Dispatchers.IO) {
+    try {
+        val attrs = Files.readAttributes(Path.of(path), BasicFileAttributes::class.java)
+        ImageStamp(attrs.lastModifiedTime().toMillis(), attrs.size())
+    } catch (e: IOException) {
+        MISSING_IMAGE
+    } catch (e: InvalidPathException) {
+        MISSING_IMAGE
     }
 }
 

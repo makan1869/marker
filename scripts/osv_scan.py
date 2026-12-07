@@ -11,7 +11,8 @@ downloaded and unzipped into a temporary directory.
 Coordinates (group:artifact:version) come from Gradle (`dependencies` of every resolvable configuration
 and `buildEnvironment`, i.e. the plugin/buildscript classpath), or from --coordinates FILE.
 
-Exit status: 0 = clean, 1 = vulnerable dependencies found, 2 = the scan could not be performed.
+Exit status: 0 = clean, 1 = vulnerable dependencies found, 2 = the scan could not be performed (including
+unexpected errors, which print a traceback).
 Standard library only.
 """
 
@@ -25,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import urllib.request
 import zipfile
 from functools import cmp_to_key
@@ -224,9 +226,12 @@ def _event_order(a: tuple[str, str], b: tuple[str, str]) -> int:
 
 def range_affects(events: list[dict], version: str) -> bool:
     """Evaluate one OSV ECOSYSTEM range (introduced / fixed / last_affected events) for `version`."""
-    # `limit` is an exclusive upper bound for the whole range: nothing at or above it is affected.
-    for event in events:
-        if "limit" in event and compare_versions(version, str(event["limit"])) >= 0:
+    # `limit` is an exclusive upper bound for the whole range: nothing at or above it is affected. With several
+    # limit events the most restrictive (lowest) one applies.
+    limits = [str(e["limit"]) for e in events if "limit" in e]
+    if limits:
+        lowest = min(limits, key=cmp_to_key(compare_versions))
+        if compare_versions(version, lowest) >= 0:
             return False
     ordered = sorted((_event(e) for e in events if any(k in e for k in _EVENT_KINDS)), key=cmp_to_key(_event_order))
     affected = False
@@ -461,6 +466,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except OSError as exc:  # unreadable coordinates file, gradle wrapper missing, ...
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception:  # a bug (malformed advisory, ...): never let it look like "vulnerabilities found" (1)
+        traceback.print_exc()
+        print("error: unexpected failure; the scan was not completed", file=sys.stderr)
         return 2
 
 

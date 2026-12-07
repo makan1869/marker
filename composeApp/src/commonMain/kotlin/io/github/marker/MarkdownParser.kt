@@ -35,29 +35,36 @@ fun parseMarkdown(
     val parser = MarkdownParser(GFMFlavourDescriptor(), true, cancellation)
     val chars: CharSequence = text // select the (non-deprecated) CharSequence overload
     val tree = parser.buildMarkdownTreeFromString(chars)
-    val blocks = AstMapper(text, LinkMap.Builder.buildLinkMap(tree, text), baseDir).blocks(tree.children, 0)
-    return MarkdownDocument(blocks, headingAnchors(blocks))
+    val blocks = AstMapper(text, LinkMap.Builder.buildLinkMap(tree, text), baseDir, cancellation).blocks(tree.children, 0)
+    return MarkdownDocument(blocks, headingAnchors(blocks, cancellation))
 }
 
 /** Maximum depth of nested block quotes / lists that is kept; deeper levels are merged into their parent. */
 const val MAX_RENDER_DEPTH = 32
 
-/** GitHub-style heading slug: lower-case, punctuation (except `-` and `_`) removed, spaces become `-`. */
-fun githubSlug(headingText: String): String = buildString {
-    for (c in headingText.trim().lowercase()) {
-        when {
-            c == ' ' -> append('-')
-            c == '-' || c == '_' || c.isLetterOrDigit() -> append(c)
-            c.category == CharCategory.NON_SPACING_MARK || c.category == CharCategory.COMBINING_SPACING_MARK -> append(c)
-        }
-    }
-}
+/**
+ * Maximum nesting of inline formatting (emphasis, strong, strikethrough, links); deeper levels are flattened
+ * into their parent (their text is kept), so the renderer's recursion stays shallow.
+ */
+const val MAX_INLINE_DEPTH = 32
+
+private val INLINE_HTML_TAG = Regex("</?[A-Za-z][^<>]*>")
+private val NOT_SLUG_CHARACTER = Regex("[^\\p{L}\\p{M}\\p{N}\\p{Pc}\\- ]")
+
+/**
+ * GitHub-style heading slug: inline HTML tags removed, lower-cased, everything except letters, marks, numbers,
+ * connector punctuation (`_`) and `-` removed (by code point, so characters outside the BMP survive), and
+ * spaces turned into `-`.
+ */
+fun githubSlug(headingText: String): String =
+    NOT_SLUG_CHARACTER.replace(INLINE_HTML_TAG.replace(headingText, "").trim().lowercase(), "").replace(' ', '-')
 
 /** Maps every heading slug (de-duplicated as `slug`, `slug-1`, `slug-2`, ...) to its top-level block index. */
-private fun headingAnchors(blocks: List<Block>): Map<String, Int> {
+private fun headingAnchors(blocks: List<Block>, cancellation: CancellationToken): Map<String, Int> {
     val anchors = LinkedHashMap<String, Int>()
     val used = HashMap<String, Int>() // slug -> next suffix
     fun visit(block: Block, topLevelIndex: Int) {
+        cancellation.checkCancelled()
         when (block) {
             is Block.Heading -> {
                 val slug = githubSlug(plainText(block.content))
@@ -80,8 +87,12 @@ private class AstMapper(
     private val text: String,
     private val linkMap: LinkMap,
     private val baseDir: String?,
+    private val cancellation: CancellationToken,
 ) {
     private var inTableCell = false
+
+    /** Current nesting of emphasis / strong / strikethrough / links; see [MAX_INLINE_DEPTH]. */
+    private var inlineDepth = 0
 
     private fun ASTNode.source(): String = getTextInNode(text).toString()
 
@@ -90,6 +101,7 @@ private class AstMapper(
     fun blocks(nodes: List<ASTNode>, depth: Int): List<Block> = nodes.flatMap { block(it, depth) }
 
     private fun block(node: ASTNode, depth: Int): List<Block> {
+        cancellation.checkCancelled()
         val single: Block? = when (node.type) {
             MarkdownElementTypes.PARAGRAPH -> Block.Paragraph(inlines(node.children))
             MarkdownElementTypes.ATX_1 -> heading(1, node, MarkdownTokenTypes.ATX_CONTENT)
@@ -217,6 +229,7 @@ private class AstMapper(
         val out = ArrayList<Inline>()
         var skipEol = false
         for ((index, node) in nodes.withIndex()) {
+            cancellation.checkCancelled()
             val wasHardBreak = skipEol
             skipEol = false
             when {
@@ -240,9 +253,50 @@ private class AstMapper(
             (type == MarkdownTokenTypes.GT && nodes.getOrNull(index - 1)?.type == MarkdownTokenTypes.EMAIL_AUTOLINK)
     }
 
-    private fun nested(children: List<ASTNode>): List<Inline> = normalize(mapInlines(children))
+    private fun nested(children: List<ASTNode>): List<Inline> {
+        inlineDepth++
+        try {
+            return normalize(mapInlines(children))
+        } finally {
+            inlineDepth--
+        }
+    }
+
+    private fun isFormatting(node: ASTNode): Boolean = when (node.type) {
+        MarkdownElementTypes.EMPH, MarkdownElementTypes.STRONG, GFMElementTypes.STRIKETHROUGH,
+        MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK,
+        MarkdownElementTypes.SHORT_REFERENCE_LINK -> footnoteLabel(node) == null
+        else -> false
+    }
+
+    /** The children of a formatting node without its own markers (or link brackets). */
+    private fun contentOf(node: ASTNode): List<ASTNode> = when (node.type) {
+        MarkdownElementTypes.EMPH, MarkdownElementTypes.STRONG -> stripMarkers(node.children, MarkdownTokenTypes.EMPH)
+        GFMElementTypes.STRIKETHROUGH -> stripMarkers(node.children, GFMTokenTypes.TILDE)
+        else -> linkParts(node).second
+    }
+
+    /**
+     * Beyond [MAX_INLINE_DEPTH] a formatting node is replaced by its content. The nodes are collected with an
+     * explicit stack (not recursion), so arbitrarily deep input costs no stack here.
+     */
+    private fun flattenInto(node: ASTNode, out: MutableList<Inline>) {
+        val flat = ArrayList<ASTNode>()
+        val pending = ArrayDeque<ASTNode>()
+        pending.addAll(contentOf(node).asReversed())
+        while (pending.isNotEmpty()) {
+            cancellation.checkCancelled()
+            val next = pending.removeLast()
+            if (isFormatting(next)) pending.addAll(contentOf(next).asReversed()) else flat += next
+        }
+        out += mapInlines(flat)
+    }
 
     private fun appendInline(node: ASTNode, out: MutableList<Inline>) {
+        if (inlineDepth >= MAX_INLINE_DEPTH && isFormatting(node)) {
+            flattenInto(node, out)
+            return
+        }
         val mapped = inline(node)
         when {
             mapped != null -> out += mapped
@@ -319,13 +373,13 @@ private class AstMapper(
         footnoteLabel(node)?.let { return Inline.FootnoteRef(it) }
         if (destination == null && node.type == MarkdownElementTypes.INLINE_LINK) {
             // `[text]()` has no destination: show just the text, not a link.
-            return Inline.Link(LinkTarget.Blocked, normalize(mapInlines(children)))
+            return Inline.Link(LinkTarget.Blocked, nested(children))
         }
         if (destination == null) {
             // Unresolved reference: show the source text literally.
             return Inline.Text(unescape(node.source()))
         }
-        return Inline.Link(classifyLink(unescape(destination), baseDir), normalize(mapInlines(children)))
+        return Inline.Link(classifyLink(unescape(destination), baseDir), nested(children))
     }
 
     /** The label of a footnote reference `[^label]`, or null if [node] is not one. */
@@ -343,7 +397,7 @@ private class AstMapper(
                 it.type == MarkdownElementTypes.SHORT_REFERENCE_LINK
         } ?: return Inline.Text(node.source())
         val (destination, children) = linkParts(linkNode)
-        val alt = plainText(normalize(mapInlines(children)))
+        val alt = plainText(nested(children))
         if (destination == null) return Inline.Text(node.source())
         val url = unescape(destination)
         return Inline.Image(alt, url, resolveLocalImage(url, baseDir))
@@ -396,20 +450,28 @@ private class AstMapper(
 
     // ---- helpers ------------------------------------------------------------------------------
 
+    /** Merges adjacent text and trims text after line breaks. Linear: text runs are built in one buffer. */
     private fun normalize(list: List<Inline>): List<Inline> {
-        val out = ArrayList<Inline>()
+        val out = ArrayList<Inline>(list.size)
+        var run: StringBuilder? = null
         for (item in list) {
-            val prev = out.lastOrNull()
-            when {
-                item is Inline.Text && prev is Inline.Text -> out[out.lastIndex] = Inline.Text(prev.text + item.text)
-                // Leading whitespace of a continuation line is not significant.
-                item is Inline.Text && (prev is Inline.SoftBreak || prev is Inline.HardBreak) -> {
-                    val trimmed = item.text.trimStart()
-                    if (trimmed.isNotEmpty()) out += Inline.Text(trimmed)
+            if (item is Inline.Text) {
+                val current = run
+                if (current != null) {
+                    current.append(item.text)
+                } else {
+                    val prev = out.lastOrNull()
+                    // Leading whitespace of a continuation line is not significant.
+                    val text = if (prev is Inline.SoftBreak || prev is Inline.HardBreak) item.text.trimStart() else item.text
+                    if (text.isNotEmpty() || (prev !is Inline.SoftBreak && prev !is Inline.HardBreak)) run = StringBuilder(text)
                 }
-                else -> out += item
+            } else {
+                run?.let { out += Inline.Text(it.toString()) }
+                run = null
+                out += item
             }
         }
+        run?.let { out += Inline.Text(it.toString()) }
         return out
     }
 

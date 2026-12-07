@@ -51,7 +51,8 @@ fun classifyLink(destination: String, baseDir: String?): LinkTarget {
     }
     val path = relativePathOf(dest) ?: return LinkTarget.Blocked
     if (baseDir == null || extensionOf(path) !in MARKDOWN_EXTENSIONS) return LinkTarget.Blocked
-    return LinkTarget.Document(resolvePath(baseDir, path))
+    val fragment = if ('#' in dest) percentDecode(dest.substringAfter('#')).trim().lowercase() else ""
+    return LinkTarget.Document(resolvePath(baseDir, path), fragment.takeIf { it.isNotEmpty() && !hasControlCharacters(it) })
 }
 
 /** Resolves an image destination to a local file path, or null for remote/unsupported sources. */

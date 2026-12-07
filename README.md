@@ -13,15 +13,19 @@ Marker is a small markdown viewer for macOS, written in Kotlin Multiplatform wit
   footnote references (shown as superscript text), `#anchor` links to headings (GitHub-style slugs, scrolls to the
   heading). HTML comments are dropped.
 - Selectable text. Hovering a link shows its real target in a status line at the bottom of the window.
-- Live reload: the file is watched and re-rendered when it changes on disk. The scroll position is kept across
+- Live reload: the file is watched and re-rendered when it changes on disk (after a short, 150 ms settling
+  delay; a newer change cancels a reload that is still running). The scroll position is kept across
   reloads (and restored when you come back with Back); a file that briefly disappears while an editor saves it
   atomically is retried once before an error is shown. Local images are refreshed when they change on disk too.
-- Relative links to other `.md` files open in the viewer (File > Back, Cmd+[, returns).
-- Several files opened at once from Finder or on the command line each get their own window.
+- Relative links to other `.md` files open in the viewer (File > Back, Cmd+[, returns); `other.md#heading` also
+  scrolls to that heading once the file has loaded.
+- Several files opened at once from Finder or on the command line each get their own window (cascaded); opening
+  a file that is already open brings its window to the front instead of opening a duplicate. Closing the last
+  window quits the app.
 - Light/dark theme and title bar follow the system (Material 3).
 - Zoom text: Cmd+= (also Cmd+Shift+=, i.e. Cmd+Plus) / Cmd+- / Cmd+0.
 - Documents are parsed off the UI thread with a loading indicator; parsing can be cancelled (switching files or
-  closing stops it) and is abandoned with an error after 10 seconds.
+  closing stops it) and is abandoned with an error after 10 s plus 2 s per MB of text (at most 60 s).
 - Friendly empty state and error messages (snackbar when a link cannot be opened); files over 10 MB are refused.
 
 ## Build and run
@@ -78,24 +82,33 @@ Marker treats documents as untrusted input.
 - **Images**: remote images are never fetched; the alt text is shown in a placeholder with the reason. Relative
   local images (png, jpg, gif, bmp, webp) are limited to 20 MB of file size and, checked from the file header
   before anything is decoded, to 16384 px per side and about 40 megapixels (so a tiny "decompression bomb" PNG
-  is refused). Decoded bitmaps are cached (32 entries / about 256 MB of pixels, keyed by path, modification time
-  and size) and at most two images are decoded at a time. SVG is not supported.
+  is refused). Images are decoded completely inside the decode step (not lazily when first drawn). Decoded bitmaps
+  are cached (256 entries / about 256 MB of pixels, keyed by path, modification time and size; only successful
+  decodes and "too large" refusals are cached, so a half-written file is retried) and at most two images are
+  decoded at a time. Visible images are checked every 1.5 s with a single stat call (modification time and size)
+  and are only reloaded when that changed. SVG is not supported.
 - **Raw HTML** (blocks and inline tags) is never rendered or executed; it is shown as literal text
   (`<br>` is treated as a line break).
 - Files larger than 10 MB are not opened.
 - **Pathological documents**: lines that nest more than 100 levels of block quotes / list markers /
-  indentation are refused with an error before parsing, parsing runs on its own thread with a large stack,
-  and everything that still goes wrong (stack overflow, out of memory, the 10 s limit) ends in an error page
-  rather than a crash. Block quotes and lists nested deeper than 32 levels are rendered flattened.
+  indentation (counted from the start of every line, CR/LF/CRLF alike, fenced code included) are refused with an
+  error before parsing, parsing runs on its own thread with a large stack that polls for cancellation while
+  building the syntax tree and while converting it, and everything that still goes wrong (stack overflow, out
+  of memory, the time limit) ends in an error page rather than a crash. Block quotes and lists nested deeper
+  than 32 levels, and emphasis / strong / strikethrough / links nested deeper than 32 levels, are rendered
+  flattened (their text is kept).
 
 ## Known limitations
 
 - Multi-line setext headings (a heading whose text spans several lines) and `\(` inside link destinations are
   limitations of the underlying `org.jetbrains:markdown` parser and are not handled.
 - Footnote definitions (`[^1]: ...`) are shown as ordinary paragraphs; references are not linked to them.
-- `#anchor` links only scroll to headings of the current document; unknown anchors do nothing.
+- Unknown `#anchor` links (in the current or another document) do nothing. Heading slugs follow GitHub's
+  rules (inline HTML tags are ignored, letters of any script are kept).
+- A fenced code block that has more than 100 block-quote / list markers at the start of a line is refused
+  like any other too deeply nested document.
 - A very large single paragraph (hundreds of KB) can take several seconds to lay out; documents are limited to
-  10 MB and parsing to 10 s.
+  10 MB and parsing to 10 s plus 2 s per MB.
 - Raw HTML is never rendered (shown as text, except comments which are dropped and `<br>`).
 - No SVG, no remote images, no syntax highlighting.
 - The app is not signed or notarized, and the DMG is arm64 only when built by CI (see above).
@@ -118,11 +131,13 @@ scripts/smoke_test.sh                             # start the packaged app under
 ```
 
 Exit status: `0` clean, `1` vulnerable dependencies found, `2` the scan could not be performed (missing
-database, download failure, bad coordinates file, Gradle failure). `limit` events and explicit `versions` lists
-are honoured, with Maven version ordering (checked against Maven's `ComparableVersion`, including the 3.9
+database, download failure, bad coordinates file, Gradle failure, or an unexpected error, which prints a
+traceback). `limit` events (the lowest one applies) and explicit `versions` lists are honoured, with Maven version ordering (checked against Maven's `ComparableVersion`, including the 3.9
 behaviour for trailing qualifiers such as `1.0` < `1.0-ga.1`).
 
 The same scan runs in CI (`.github/workflows/build.yml`) on every push to `main`, on pull requests, on demand and
 weekly (so new advisories are noticed). CI runs three jobs: the scanner tests plus the scan and a headless smoke
-test of the packaged app on Ubuntu, and tests plus the DMG on `macos-15`. Note that the scan covers the libraries
+test of the packaged app on Ubuntu, and tests plus the DMG on `macos-15`, which only starts once the scan and the
+smoke test have passed. The smoke test starts the app with `-Dmarker.smoke=true`, which makes it print
+`Marker: loaded <name> (<n> blocks)` to stderr, and requires that line for the documents that must display. Note that the scan covers the libraries
 Gradle resolves, not the JDK, Gradle itself, or the operating system.

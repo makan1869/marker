@@ -3,6 +3,7 @@ package io.github.marker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import androidx.compose.ui.graphics.asSkiaBitmap
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -15,6 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -128,5 +130,80 @@ class ImageLoadingTest {
         val results = (1..8).map { async(Dispatchers.Default) { cache.load(file) } }
         val loaded = results.map { it.await() }
         assertTrue(loaded.all { it === loaded.first() })
+    }
+
+    @Test
+    fun fortyImagesLoadedTwiceComeBackAsTheSameCachedInstances() = runBlocking<Unit> {
+        val cache = ImageCache()
+        val files = (0 until 40).map { png("img$it.png", 2 + it % 5, 3, rgb = it * 5) .toString() }
+        val first = files.map { cache.load(it) }
+        assertTrue(first.all { it is ImageResult.Loaded })
+        val second = files.map { cache.load(it) }
+        first.zip(second).forEach { (a, b) -> assertSame(a, b) }
+        assertEquals(40, cache.size)
+    }
+
+    @Test
+    fun theDefaultEntryCapIsWellAboveTheTypicalNumberOfImagesInADocument() = runBlocking<Unit> {
+        val cache = ImageCache()
+        // The entry count is capped at 256 (the pixel budget is what really bounds memory).
+        val many = (0 until 300).map { png("m$it.png", 1, 1, rgb = it).toString() }
+        many.forEach { cache.load(it) }
+        assertEquals(256, cache.size)
+    }
+
+    @Test
+    fun decodedPixelsAreAvailableWithoutAnyDrawing() = runBlocking<Unit> {
+        val cache = ImageCache()
+        val loaded = assertIs<ImageResult.Loaded>(cache.load(png("px.png", 5, 3, rgb = 0x2040E0).toString()))
+        assertEquals(5, loaded.bitmap.width)
+        assertEquals(3, loaded.bitmap.height)
+        val pixels = IntArray(5 * 3)
+        loaded.bitmap.readPixels(pixels)
+        assertTrue(pixels.all { it == 0xFF2040E0.toInt() }, pixels.joinToString { it.toUInt().toString(16) })
+    }
+
+    @Test
+    fun theBitmapIsAlreadyDecodedWhenTheCacheReturns() = runBlocking<Unit> {
+        val cache = ImageCache()
+        val loaded = assertIs<ImageResult.Loaded>(cache.load(png("eager.png", 4, 4).toString()))
+        val skia = loaded.bitmap.asSkiaBitmap()
+        assertEquals(4, skia.width)
+        assertEquals(0xFFFF0000.toInt(), skia.getColor(1, 1))
+    }
+
+    @Test
+    fun onlySuccessAndPermanentRefusalsAreCached() = runBlocking<Unit> {
+        val cache = ImageCache()
+        val junk = dir.resolve("junk.png").also { Files.write(it, "not an image".toByteArray()) }
+        assertIs<ImageResult.Unavailable>(cache.load(junk.toString()))
+        assertIs<ImageResult.Unavailable>(cache.load(dir.resolve("gone.png").toString()))
+        assertEquals(0, cache.size, "failures that may be transient must not be cached")
+        assertIs<ImageResult.Unavailable>(cache.load(bombHeader("bomb.png", 12000, 12000).toString()))
+        assertEquals(1, cache.size, "an image that is too large stays refused without re-reading it")
+        assertIs<ImageResult.Loaded>(cache.load(png("ok.png", 2, 2).toString()))
+        assertEquals(2, cache.size)
+    }
+
+    @Test
+    fun aHalfWrittenImageIsRetriedOnceItIsComplete() = runBlocking<Unit> {
+        val cache = ImageCache()
+        val file = png("growing.png", 20, 20)
+        val complete = Files.readAllBytes(file)
+        Files.write(file, complete.copyOf(complete.size / 2)) // truncated, as while a writer is still going
+        assertIs<ImageResult.Unavailable>(cache.load(file.toString()))
+        Files.write(file, complete)
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 10_000))
+        assertIs<ImageResult.Loaded>(cache.load(file.toString()))
+    }
+
+    @Test
+    fun anUnchangedFileHasAnEqualStampAndAChangedOneDoesNot() = runBlocking<Unit> {
+        val file = png("stamp.png", 4, 4)
+        val before = localImageStamp(file.toString())
+        assertEquals(before, localImageStamp(file.toString()))
+        png("stamp.png", 8, 8)
+        assertNotEquals(before, localImageStamp(file.toString()))
+        assertEquals(localImageStamp(dir.resolve("none.png").toString()), localImageStamp(dir.resolve("none2.png").toString()))
     }
 }

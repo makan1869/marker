@@ -97,4 +97,29 @@ class LinkResolverTest {
             classifyLink("mailto:a@b?attach=/etc/passwd", "/docs"),
         )
     }
+
+    @Test
+    fun documentLinksKeepTheirFragment() {
+        assertEquals(LinkTarget.Document("/docs/o.md", "my-section"), classifyLink("o.md#My-Section", "/docs"))
+        assertEquals(LinkTarget.Document("/docs/o.md", "a b"), classifyLink("o.md#a%20b", "/docs"))
+        assertEquals(LinkTarget.Document("/docs/o.md", null), classifyLink("o.md#", "/docs"))
+        assertEquals(LinkTarget.Document("/docs/o.md", null), classifyLink("o.md?x=1", "/docs"))
+        assertEquals(LinkTarget.Document("/docs/o.md", "f"), classifyLink("o.md?x=1#f", "/docs"))
+        assertEquals(LinkTarget.Document("/docs/o.md", null), classifyLink("o.md#a%00b", "/docs"))
+        assertEquals("/docs/o.md#f", linkDescription(LinkTarget.Document("/docs/o.md", "f")))
+    }
+
+    @Test
+    fun hoverClearOnlyAffectsTheLinkItWasCalledFor() {
+        val shown = ArrayList<String?>()
+        val status = HoverStatus { shown += it }
+        status.set("a")
+        status.set("b") // the pointer moved to another link
+        status.clear("a") // the first link's handler is torn down late
+        assertEquals(listOf<String?>("a", "b"), shown)
+        status.clear("b")
+        assertEquals(listOf<String?>("a", "b", null), shown)
+        status.clear("b") // already clear
+        assertEquals(3, shown.size)
+    }
 }

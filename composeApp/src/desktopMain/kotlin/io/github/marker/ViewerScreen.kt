@@ -112,6 +112,7 @@ fun ViewerScreen(
                 document = content.document,
                 onLinkClick = onLinkClick,
                 loadImage = ::loadLocalImage,
+                imageVersion = ::localImageStamp,
                 listState = listState,
                 onLinkHover = { hoveredLink = it },
                 modifier = Modifier.fillMaxSize(),
