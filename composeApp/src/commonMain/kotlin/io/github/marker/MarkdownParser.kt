@@ -346,11 +346,11 @@ private class AstMapper(
                     Unit
                 }
 
+                // `<` and `>` around <user@host>
                 isEmailAutolinkBracket(nodes, index) -> {
                     Unit
                 }
 
-                // `<` and `>` around <user@host>
                 else -> {
                     appendInline(node, out)
                 }
@@ -586,9 +586,9 @@ private class AstMapper(
 
     private fun htmlTag(raw: String): Inline =
         when {
+            // comments are dropped
             raw.startsWith("<!--") -> Inline.Text("")
 
-            // comments are dropped
             BREAK_TAG.matches(raw) -> Inline.HardBreak
 
             else -> Inline.Text(raw) // shown literally, never interpreted

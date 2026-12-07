@@ -79,6 +79,16 @@ class FileLoadingTest {
         }
 
     @Test
+    fun utf8ByteOrderMarkIsStripped() =
+        runBlocking<Unit> {
+            val file = dir.resolve("bom.md")
+            Files.write(file, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "# Title".toByteArray())
+            val loaded = assertIs<ViewerContent.Loaded>(loadMarkdown(file))
+            val heading = assertIs<Block.Heading>(loaded.document.blocks.single())
+            assertEquals(Block.Heading(1, listOf(Inline.Text("Title"))), heading)
+        }
+
+    @Test
     fun watchFileReportsInitialAndSubsequentChanges() =
         runBlocking<Unit> {
             val file = dir.resolve("w.md").also { it.writeText("one") }

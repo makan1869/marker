@@ -263,8 +263,8 @@ internal fun readTextCapped(
     val size = Files.size(path)
     if (size > maxBytes) throw IOException("The file is too large (${size / 1024 / 1024} MB; the limit is ${maxBytes / 1024 / 1024} MB).")
     return try {
-        // Decode leniently: invalid bytes become U+FFFD instead of failing.
-        String(Files.readAllBytes(path), StandardCharsets.UTF_8).removePrefix("")
+        // Decode leniently: invalid bytes become U+FFFD instead of failing. A UTF-8 byte-order mark is dropped.
+        String(Files.readAllBytes(path), StandardCharsets.UTF_8).removePrefix("\uFEFF")
     } catch (e: IOException) {
         throw IOException("The file could not be read: ${e.message ?: "I/O error"}", e)
     }
