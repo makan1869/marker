@@ -243,6 +243,7 @@ private fun HeadingView(heading: Block.Heading) {
             text = rememberInlineText(heading.content),
             style =
                 MaterialTheme.typography.headlineLarge.copy(
+                    fontFamily = DocumentFontFamily,
                     fontSize = HeadingSizes[level - 1],
                     fontWeight = FontWeight.Bold,
                     lineHeight = 1.25.em,
@@ -331,7 +332,7 @@ private fun ParagraphView(inlines: List<Inline>) {
 }
 
 @Composable
-private fun bodyStyle() = MaterialTheme.typography.bodyLarge.copy(lineHeight = 1.5.em)
+private fun bodyStyle() = MaterialTheme.typography.bodyLarge.copy(fontFamily = DocumentFontFamily, lineHeight = 1.5.em)
 
 /** Text that reports the link under the pointer (for the status line). */
 @Composable

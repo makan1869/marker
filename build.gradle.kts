@@ -2,7 +2,7 @@ plugins {
     alias(libs.plugins.kotlinMultiplatform) apply false
     alias(libs.plugins.kotlinCompose) apply false
     alias(libs.plugins.composeMultiplatform) apply false
-    alias(libs.plugins.ktlint)
+    alias(libs.plugins.ktlint) apply false
 }
 
 // ktlint for every project: Kotlin sources and the Gradle .kts scripts. Rules are configured in .editorconfig;
