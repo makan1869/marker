@@ -6,7 +6,12 @@ private val MARKDOWN_EXTENSIONS = setOf("md", "markdown")
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "bmp", "webp")
 
 /** Returns the lower-cased URL scheme of [url], or null if it has none (i.e. it is relative). */
-fun urlScheme(url: String): String? = SCHEME.find(url.trim())?.groupValues?.get(1)?.lowercase()
+fun urlScheme(url: String): String? =
+    SCHEME
+        .find(url.trim())
+        ?.groupValues
+        ?.get(1)
+        ?.lowercase()
 
 fun isAllowedExternalUrl(url: String): Boolean = urlScheme(url) in ALLOWED_SCHEMES
 
@@ -25,10 +30,11 @@ fun sanitizeExternalUrl(url: String): String? {
     if (scheme != "mailto") return trimmed
     val queryStart = trimmed.indexOf('?')
     if (queryStart < 0) return trimmed
-    val kept = trimmed.substring(queryStart + 1).split('&').filter { parameter ->
-        val name = percentDecode(parameter.substringBefore('=')).trim().lowercase()
-        name !in MAILTO_BLOCKED_PARAMETERS
-    }
+    val kept =
+        trimmed.substring(queryStart + 1).split('&').filter { parameter ->
+            val name = percentDecode(parameter.substringBefore('=')).trim().lowercase()
+            name !in MAILTO_BLOCKED_PARAMETERS
+        }
     val base = trimmed.substring(0, queryStart)
     return if (kept.isEmpty()) base else base + "?" + kept.joinToString("&")
 }
@@ -37,7 +43,10 @@ fun sanitizeExternalUrl(url: String): String? {
  * Decides what a link destination means. [baseDir] is the directory of the current document (or null
  * when the document has no location, in which case relative links are blocked).
  */
-fun classifyLink(destination: String, baseDir: String?): LinkTarget {
+fun classifyLink(
+    destination: String,
+    baseDir: String?,
+): LinkTarget {
     val dest = destination.trim()
     if (dest.isEmpty() || dest.startsWith("//")) return LinkTarget.Blocked
     if (dest.startsWith("#")) {
@@ -56,7 +65,10 @@ fun classifyLink(destination: String, baseDir: String?): LinkTarget {
 }
 
 /** Resolves an image destination to a local file path, or null for remote/unsupported sources. */
-fun resolveLocalImage(destination: String, baseDir: String?): String? {
+fun resolveLocalImage(
+    destination: String,
+    baseDir: String?,
+): String? {
     val dest = destination.trim()
     if (baseDir == null || dest.isEmpty() || dest.startsWith("//") || urlScheme(dest) != null) return null
     val path = relativePathOf(dest) ?: return null
@@ -77,11 +89,13 @@ private fun relativePathOf(destination: String): String? {
 
 internal fun hasControlCharacters(s: String): Boolean = s.any { it.code < 0x20 || it.code == 0x7F }
 
-private fun extensionOf(path: String): String =
-    path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+private fun extensionOf(path: String): String = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
 
 /** Joins [relative] onto [baseDir] and normalizes `.` and `..` segments (POSIX style). */
-fun resolvePath(baseDir: String, relative: String): String {
+fun resolvePath(
+    baseDir: String,
+    relative: String,
+): String {
     val segments = ArrayDeque<String>()
     for (part in (baseDir.trimEnd('/') + "/" + relative).split('/')) {
         when (part) {
@@ -93,12 +107,13 @@ fun resolvePath(baseDir: String, relative: String): String {
     return "/" + segments.joinToString("/")
 }
 
-private fun hexValue(c: Char): Int = when (c) {
-    in '0'..'9' -> c - '0'
-    in 'a'..'f' -> c - 'a' + 10
-    in 'A'..'F' -> c - 'A' + 10
-    else -> -1
-}
+private fun hexValue(c: Char): Int =
+    when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
 
 /**
  * Decodes `%XX` escapes (exactly two hex digits) as UTF-8. Everything else, including non-BMP characters,
@@ -108,6 +123,7 @@ internal fun percentDecode(s: String): String {
     if ('%' !in s) return s
     val out = StringBuilder(s.length)
     val bytes = ArrayList<Byte>()
+
     fun flushBytes() {
         if (bytes.isNotEmpty()) {
             out.append(bytes.toByteArray().decodeToString())

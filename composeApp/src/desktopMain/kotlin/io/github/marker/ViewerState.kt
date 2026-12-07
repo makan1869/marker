@@ -8,7 +8,10 @@ import androidx.compose.runtime.setValue
 import java.nio.file.Path
 
 /** Scroll position of a document: first visible item and the offset into it. */
-data class ScrollPosition(val index: Int, val offset: Int)
+data class ScrollPosition(
+    val index: Int,
+    val offset: Int,
+)
 
 /**
  * Which document is open in a window, what is shown for it, the navigation history between linked
@@ -47,7 +50,11 @@ class ViewerState(
      * Opens [newPath] (and scrolls to the heading [anchor] once it is shown, if given); returns false if it
      * cannot be turned into a normalized absolute path.
      */
-    fun open(newPath: Path, recordHistory: Boolean = true, anchor: String? = null): Boolean {
+    fun open(
+        newPath: Path,
+        recordHistory: Boolean = true,
+        anchor: String? = null,
+    ): Boolean {
         val normalized = normalizedPath(newPath) ?: return false
         if (normalized == path) {
             if (anchor != null) pendingAnchor = anchor
@@ -73,7 +80,10 @@ class ViewerState(
         content = ViewerContent.Loading(newPath)
     }
 
-    fun saveScroll(of: Path, state: LazyListState) {
+    fun saveScroll(
+        of: Path,
+        state: LazyListState,
+    ) {
         scrollPositions[of] = ScrollPosition(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
     }
 
@@ -85,18 +95,22 @@ class ViewerState(
 }
 
 /** [path] as an absolute, normalized path, or null if it cannot be (e.g. an invalid path). */
-internal fun normalizedPath(path: Path): Path? = try {
-    path.toAbsolutePath().normalize()
-} catch (e: Exception) {
-    null // e.g. InvalidPathException / IOError
-}
+internal fun normalizedPath(path: Path): Path? =
+    try {
+        path.toAbsolutePath().normalize()
+    } catch (e: Exception) {
+        null // e.g. InvalidPathException / IOError
+    }
 
 /**
  * Routes a request to open [requested] from outside the app (Finder, command line) to a window: a window that
  * already shows the file is brought to the front; otherwise an untouched empty window is reused, otherwise a new
  * window made by [create] is added. Returns false if the file cannot be opened at all.
  */
-fun MutableList<ViewerState>.openOrFocus(requested: Path, create: () -> ViewerState = { ViewerState() }): Boolean {
+fun MutableList<ViewerState>.openOrFocus(
+    requested: Path,
+    create: () -> ViewerState = { ViewerState() },
+): Boolean {
     val normalized = normalizedPath(requested) ?: return false
     firstOrNull { it.path == normalized }?.let {
         it.requestFocus()

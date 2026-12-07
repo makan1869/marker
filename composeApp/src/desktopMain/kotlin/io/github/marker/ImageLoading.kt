@@ -26,14 +26,27 @@ const val MAX_IMAGE_PIXELS = 40_000_000L
 const val MAX_IMAGE_SIDE = 16_384
 
 /** Why an image of this size must not be decoded, or null if it is acceptable. */
-internal fun imageSizeProblem(width: Int, height: Int): String? = when {
-    width <= 0 || height <= 0 -> "image has no size"
-    width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE ->
-        "image too large (${width}×$height px; the limit is $MAX_IMAGE_SIDE px per side)"
-    width.toLong() * height > MAX_IMAGE_PIXELS ->
-        "image too large (${width}×$height px; the limit is ${MAX_IMAGE_PIXELS / 1_000_000} megapixels)"
-    else -> null
-}
+internal fun imageSizeProblem(
+    width: Int,
+    height: Int,
+): String? =
+    when {
+        width <= 0 || height <= 0 -> {
+            "image has no size"
+        }
+
+        width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE -> {
+            "image too large ($width×$height px; the limit is $MAX_IMAGE_SIDE px per side)"
+        }
+
+        width.toLong() * height > MAX_IMAGE_PIXELS -> {
+            "image too large ($width×$height px; the limit is ${MAX_IMAGE_PIXELS / 1_000_000} megapixels)"
+        }
+
+        else -> {
+            null
+        }
+    }
 
 /**
  * Loads local images for display. Dimensions are read from the file header before anything is decoded, decoded
@@ -49,8 +62,16 @@ class ImageCache(
     private val maxPixels: Long = 64_000_000L, // 256 MB of RGBA pixels
     concurrentDecodes: Int = 2,
 ) {
-    private data class Key(val path: String, val modifiedMillis: Long, val size: Long)
-    private class Entry(val result: ImageResult, val pixels: Long)
+    private data class Key(
+        val path: String,
+        val modifiedMillis: Long,
+        val size: Long,
+    )
+
+    private class Entry(
+        val result: ImageResult,
+        val pixels: Long,
+    )
 
     private val decodePermits = Semaphore(concurrentDecodes)
     private val keyLocks = ConcurrentHashMap<Key, Mutex>() // so one image is never decoded twice at once
@@ -62,7 +83,11 @@ class ImageCache(
 
     private fun cached(key: Key): ImageResult? = synchronized(entries) { entries[key]?.result }
 
-    private fun store(key: Key, result: ImageResult, pixels: Long) = synchronized(entries) {
+    private fun store(
+        key: Key,
+        result: ImageResult,
+        pixels: Long,
+    ) = synchronized(entries) {
         // A changed file replaces its older versions.
         val stale = entries.keys.filter { it.path == key.path && it != key }
         stale.forEach { totalPixels -= entries.remove(it)!!.pixels }
@@ -78,21 +103,25 @@ class ImageCache(
     }
 
     suspend fun load(path: String): ImageResult {
-        val file = try {
-            Path.of(path)
-        } catch (e: InvalidPathException) {
-            return ImageResult.Unavailable("invalid file name")
-        }
-        val attrs = withContext(Dispatchers.IO) {
+        val file =
             try {
-                Files.readAttributes(file, BasicFileAttributes::class.java) // follows symlinks
-            } catch (e: IOException) {
-                null
+                Path.of(path)
+            } catch (e: InvalidPathException) {
+                return ImageResult.Unavailable("invalid file name")
             }
-        } ?: return ImageResult.Unavailable("image file not found")
+        val attrs =
+            withContext(Dispatchers.IO) {
+                try {
+                    Files.readAttributes(file, BasicFileAttributes::class.java) // follows symlinks
+                } catch (e: IOException) {
+                    null
+                }
+            } ?: return ImageResult.Unavailable("image file not found")
         if (!attrs.isRegularFile) return ImageResult.Unavailable("not a regular file")
         if (attrs.size() > MAX_IMAGE_BYTES) {
-            return ImageResult.Unavailable("image file too large (${attrs.size() / 1024 / 1024} MB; the limit is ${MAX_IMAGE_BYTES / 1024 / 1024} MB)")
+            return ImageResult.Unavailable(
+                "image file too large (${attrs.size() / 1024 / 1024} MB; the limit is ${MAX_IMAGE_BYTES / 1024 / 1024} MB)",
+            )
         }
         val key = Key(path, attrs.lastModifiedTime().toMillis(), attrs.size())
         cached(key)?.let { return it }
@@ -110,51 +139,60 @@ class ImageCache(
         }
     }
 
-    private class Decoded(val result: ImageResult, val pixels: Long = 0L, val cacheable: Boolean = false)
+    private class Decoded(
+        val result: ImageResult,
+        val pixels: Long = 0L,
+        val cacheable: Boolean = false,
+    )
 
-    private fun decode(file: Path): Decoded = try {
-        val bytes = Files.readAllBytes(file)
-        Data.makeFromBytes(bytes).use { data ->
-            Codec.makeFromData(data).use { codec ->
-                val problem = imageSizeProblem(codec.width, codec.height)
-                if (problem != null) {
-                    Decoded(ImageResult.Unavailable(problem), cacheable = true) // permanent: the file is what it is
-                } else {
-                    // Decode the pixels now (here, inside the permit and off the UI thread). An encoded
-                    // Image would defer decoding to the first draw.
-                    val bitmap = Bitmap()
-                    bitmap.allocPixels(ImageInfo.makeN32Premul(codec.width, codec.height))
-                    codec.readPixels(bitmap)
-                    bitmap.setImmutable()
-                    Decoded(ImageResult.Loaded(bitmap.asComposeImageBitmap()), bitmap.width.toLong() * bitmap.height, cacheable = true)
+    private fun decode(file: Path): Decoded =
+        try {
+            val bytes = Files.readAllBytes(file)
+            Data.makeFromBytes(bytes).use { data ->
+                Codec.makeFromData(data).use { codec ->
+                    val problem = imageSizeProblem(codec.width, codec.height)
+                    if (problem != null) {
+                        Decoded(ImageResult.Unavailable(problem), cacheable = true) // permanent: the file is what it is
+                    } else {
+                        // Decode the pixels now (here, inside the permit and off the UI thread). An encoded
+                        // Image would defer decoding to the first draw.
+                        val bitmap = Bitmap()
+                        bitmap.allocPixels(ImageInfo.makeN32Premul(codec.width, codec.height))
+                        codec.readPixels(bitmap)
+                        bitmap.setImmutable()
+                        Decoded(ImageResult.Loaded(bitmap.asComposeImageBitmap()), bitmap.width.toLong() * bitmap.height, cacheable = true)
+                    }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            Decoded(ImageResult.Unavailable("not enough memory to show this image"))
+        } catch (e: Exception) {
+            Decoded(ImageResult.Unavailable("image could not be decoded"))
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: OutOfMemoryError) {
-        Decoded(ImageResult.Unavailable("not enough memory to show this image"))
-    } catch (e: Exception) {
-        Decoded(ImageResult.Unavailable("image could not be decoded"))
-    }
 }
 
 /** Identifies a version of an image file; equal stamps mean the file has not changed (see [localImageStamp]). */
-data class ImageStamp(val modifiedMillis: Long, val size: Long)
+data class ImageStamp(
+    val modifiedMillis: Long,
+    val size: Long,
+)
 
 private val MISSING_IMAGE = ImageStamp(-1, -1)
 
 /** Modification time and size of the image at [path]: a single cheap stat call, no decoding. */
-suspend fun localImageStamp(path: String): ImageStamp = withContext(Dispatchers.IO) {
-    try {
-        val attrs = Files.readAttributes(Path.of(path), BasicFileAttributes::class.java)
-        ImageStamp(attrs.lastModifiedTime().toMillis(), attrs.size())
-    } catch (e: IOException) {
-        MISSING_IMAGE
-    } catch (e: InvalidPathException) {
-        MISSING_IMAGE
+suspend fun localImageStamp(path: String): ImageStamp =
+    withContext(Dispatchers.IO) {
+        try {
+            val attrs = Files.readAttributes(Path.of(path), BasicFileAttributes::class.java)
+            ImageStamp(attrs.lastModifiedTime().toMillis(), attrs.size())
+        } catch (e: IOException) {
+            MISSING_IMAGE
+        } catch (e: InvalidPathException) {
+            MISSING_IMAGE
+        }
     }
-}
 
 private val sharedImageCache = ImageCache()
 

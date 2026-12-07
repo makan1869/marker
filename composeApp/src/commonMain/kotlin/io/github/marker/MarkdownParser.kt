@@ -60,10 +60,17 @@ fun githubSlug(headingText: String): String =
     NOT_SLUG_CHARACTER.replace(INLINE_HTML_TAG.replace(headingText, "").trim().lowercase(), "").replace(' ', '-')
 
 /** Maps every heading slug (de-duplicated as `slug`, `slug-1`, `slug-2`, ...) to its top-level block index. */
-private fun headingAnchors(blocks: List<Block>, cancellation: CancellationToken): Map<String, Int> {
+private fun headingAnchors(
+    blocks: List<Block>,
+    cancellation: CancellationToken,
+): Map<String, Int> {
     val anchors = LinkedHashMap<String, Int>()
     val used = HashMap<String, Int>() // slug -> next suffix
-    fun visit(block: Block, topLevelIndex: Int) {
+
+    fun visit(
+        block: Block,
+        topLevelIndex: Int,
+    ) {
         cancellation.checkCancelled()
         when (block) {
             is Block.Heading -> {
@@ -74,9 +81,18 @@ private fun headingAnchors(blocks: List<Block>, cancellation: CancellationToken)
                 used[slug] = n
                 anchors[candidate] = topLevelIndex
             }
-            is Block.BlockQuote -> block.children.forEach { visit(it, topLevelIndex) }
-            is Block.ListBlock -> block.items.forEach { item -> item.blocks.forEach { visit(it, topLevelIndex) } }
-            else -> Unit
+
+            is Block.BlockQuote -> {
+                block.children.forEach { visit(it, topLevelIndex) }
+            }
+
+            is Block.ListBlock -> {
+                block.items.forEach { item -> item.blocks.forEach { visit(it, topLevelIndex) } }
+            }
+
+            else -> {
+                Unit
+            }
         }
     }
     blocks.forEachIndexed { index, block -> visit(block, index) }
@@ -98,33 +114,91 @@ private class AstMapper(
 
     // ---- blocks -------------------------------------------------------------------------------
 
-    fun blocks(nodes: List<ASTNode>, depth: Int): List<Block> = nodes.flatMap { block(it, depth) }
+    fun blocks(
+        nodes: List<ASTNode>,
+        depth: Int,
+    ): List<Block> = nodes.flatMap { block(it, depth) }
 
-    private fun block(node: ASTNode, depth: Int): List<Block> {
+    private fun block(
+        node: ASTNode,
+        depth: Int,
+    ): List<Block> {
         cancellation.checkCancelled()
-        val single: Block? = when (node.type) {
-            MarkdownElementTypes.PARAGRAPH -> Block.Paragraph(inlines(node.children))
-            MarkdownElementTypes.ATX_1 -> heading(1, node, MarkdownTokenTypes.ATX_CONTENT)
-            MarkdownElementTypes.ATX_2 -> heading(2, node, MarkdownTokenTypes.ATX_CONTENT)
-            MarkdownElementTypes.ATX_3 -> heading(3, node, MarkdownTokenTypes.ATX_CONTENT)
-            MarkdownElementTypes.ATX_4 -> heading(4, node, MarkdownTokenTypes.ATX_CONTENT)
-            MarkdownElementTypes.ATX_5 -> heading(5, node, MarkdownTokenTypes.ATX_CONTENT)
-            MarkdownElementTypes.ATX_6 -> heading(6, node, MarkdownTokenTypes.ATX_CONTENT)
-            MarkdownElementTypes.SETEXT_1 -> heading(1, node, MarkdownTokenTypes.SETEXT_CONTENT)
-            MarkdownElementTypes.SETEXT_2 -> heading(2, node, MarkdownTokenTypes.SETEXT_CONTENT)
-            MarkdownElementTypes.CODE_FENCE -> fencedCode(node)
-            MarkdownElementTypes.CODE_BLOCK -> indentedCode(node)
-            MarkdownElementTypes.BLOCK_QUOTE -> {
-                if (depth >= MAX_RENDER_DEPTH) return blocks(node.children, depth) // too deep: merge into parent
-                Block.BlockQuote(blocks(node.children, depth + 1))
+        val single: Block? =
+            when (node.type) {
+                MarkdownElementTypes.PARAGRAPH -> {
+                    Block.Paragraph(inlines(node.children))
+                }
+
+                MarkdownElementTypes.ATX_1 -> {
+                    heading(1, node, MarkdownTokenTypes.ATX_CONTENT)
+                }
+
+                MarkdownElementTypes.ATX_2 -> {
+                    heading(2, node, MarkdownTokenTypes.ATX_CONTENT)
+                }
+
+                MarkdownElementTypes.ATX_3 -> {
+                    heading(3, node, MarkdownTokenTypes.ATX_CONTENT)
+                }
+
+                MarkdownElementTypes.ATX_4 -> {
+                    heading(4, node, MarkdownTokenTypes.ATX_CONTENT)
+                }
+
+                MarkdownElementTypes.ATX_5 -> {
+                    heading(5, node, MarkdownTokenTypes.ATX_CONTENT)
+                }
+
+                MarkdownElementTypes.ATX_6 -> {
+                    heading(6, node, MarkdownTokenTypes.ATX_CONTENT)
+                }
+
+                MarkdownElementTypes.SETEXT_1 -> {
+                    heading(1, node, MarkdownTokenTypes.SETEXT_CONTENT)
+                }
+
+                MarkdownElementTypes.SETEXT_2 -> {
+                    heading(2, node, MarkdownTokenTypes.SETEXT_CONTENT)
+                }
+
+                MarkdownElementTypes.CODE_FENCE -> {
+                    fencedCode(node)
+                }
+
+                MarkdownElementTypes.CODE_BLOCK -> {
+                    indentedCode(node)
+                }
+
+                MarkdownElementTypes.BLOCK_QUOTE -> {
+                    if (depth >= MAX_RENDER_DEPTH) return blocks(node.children, depth) // too deep: merge into parent
+                    Block.BlockQuote(blocks(node.children, depth + 1))
+                }
+
+                MarkdownElementTypes.UNORDERED_LIST -> {
+                    return list(node, ordered = false, depth)
+                }
+
+                MarkdownElementTypes.ORDERED_LIST -> {
+                    return list(node, ordered = true, depth)
+                }
+
+                MarkdownElementTypes.HTML_BLOCK -> {
+                    htmlBlock(node)
+                }
+
+                MarkdownTokenTypes.HORIZONTAL_RULE -> {
+                    Block.ThematicBreak
+                }
+
+                GFMElementTypes.TABLE -> {
+                    table(node)
+                }
+
+                else -> {
+                    null
+                } // EOL, link definitions, ...
             }
-            MarkdownElementTypes.UNORDERED_LIST -> return list(node, ordered = false, depth)
-            MarkdownElementTypes.ORDERED_LIST -> return list(node, ordered = true, depth)
-            MarkdownElementTypes.HTML_BLOCK -> htmlBlock(node)
-            MarkdownTokenTypes.HORIZONTAL_RULE -> Block.ThematicBreak
-            GFMElementTypes.TABLE -> table(node)
-            else -> null // EOL, link definitions, ...
-        }
         return listOfNotNull(single)
     }
 
@@ -135,13 +209,22 @@ private class AstMapper(
         return if (visible.isBlank()) null else Block.Html(visible.trim('\n'))
     }
 
-    private fun heading(level: Int, node: ASTNode, contentType: IElementType): Block {
+    private fun heading(
+        level: Int,
+        node: ASTNode,
+        contentType: IElementType,
+    ): Block {
         val content = node.findChildOfType(contentType)?.children.orEmpty()
         return Block.Heading(level, inlines(content))
     }
 
     private fun fencedCode(node: ASTNode): Block {
-        val language = node.findChildOfType(MarkdownTokenTypes.FENCE_LANG)?.source()?.trim()?.takeIf { it.isNotEmpty() }
+        val language =
+            node
+                .findChildOfType(MarkdownTokenTypes.FENCE_LANG)
+                ?.source()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
         val code = StringBuilder()
         var pastOpeningLine = false
         for (child in node.children) {
@@ -165,20 +248,32 @@ private class AstMapper(
         return Block.CodeBlock(null, code.toString().trim('\n'))
     }
 
-    private fun list(node: ASTNode, ordered: Boolean, depth: Int): List<Block> {
+    private fun list(
+        node: ASTNode,
+        ordered: Boolean,
+        depth: Int,
+    ): List<Block> {
         val itemNodes = node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }
         if (depth >= MAX_RENDER_DEPTH) {
             // too deep: merge the items' content into the parent instead of nesting further
             return itemNodes.flatMap { blocks(it.children, depth) }
         }
         val items = itemNodes.map { listItem(it, depth + 1) }
-        val start = itemNodes.firstOrNull()
-            ?.findChildOfType(MarkdownTokenTypes.LIST_NUMBER)
-            ?.source()?.trim()?.trimEnd('.', ')')?.toIntOrNull()
+        val start =
+            itemNodes
+                .firstOrNull()
+                ?.findChildOfType(MarkdownTokenTypes.LIST_NUMBER)
+                ?.source()
+                ?.trim()
+                ?.trimEnd('.', ')')
+                ?.toIntOrNull()
         return listOf(Block.ListBlock(ordered, start ?: 1, items))
     }
 
-    private fun listItem(node: ASTNode, depth: Int): ListItem {
+    private fun listItem(
+        node: ASTNode,
+        depth: Int,
+    ): ListItem {
         val checkBox = node.findChildOfType(GFMTokenTypes.CHECK_BOX)?.source()
         val checked = checkBox?.let { it.contains('x') || it.contains('X') }
         return ListItem(blocks(node.children, depth), checked)
@@ -191,16 +286,20 @@ private class AstMapper(
         return Block.Table(alignments(separator, header.size), header, rows)
     }
 
-    private fun cells(row: ASTNode): List<List<Inline>> = row.children.filter { it.type == GFMTokenTypes.CELL }.map {
-        inTableCell = true
-        try {
-            inlines(it.children)
-        } finally {
-            inTableCell = false
+    private fun cells(row: ASTNode): List<List<Inline>> =
+        row.children.filter { it.type == GFMTokenTypes.CELL }.map {
+            inTableCell = true
+            try {
+                inlines(it.children)
+            } finally {
+                inTableCell = false
+            }
         }
-    }
 
-    private fun alignments(separator: String, columns: Int): List<ColumnAlignment> {
+    private fun alignments(
+        separator: String,
+        columns: Int,
+    ): List<ColumnAlignment> {
         val specs = separator.split('|').map { it.trim() }.filter { it.isNotEmpty() }
         return List(columns) { i ->
             val spec = specs.getOrNull(i).orEmpty()
@@ -233,21 +332,37 @@ private class AstMapper(
             val wasHardBreak = skipEol
             skipEol = false
             when {
-                node.type == MarkdownTokenTypes.EOL -> if (!wasHardBreak) out += Inline.SoftBreak
+                node.type == MarkdownTokenTypes.EOL -> {
+                    if (!wasHardBreak) out += Inline.SoftBreak
+                }
+
                 node.type == MarkdownTokenTypes.HARD_LINE_BREAK -> {
                     out += Inline.HardBreak
                     skipEol = true
                 }
+
                 // Continuation lines of a block quote repeat the `>` marker inside the paragraph; it is not text.
-                node.type == MarkdownTokenTypes.BLOCK_QUOTE -> Unit
-                isEmailAutolinkBracket(nodes, index) -> Unit // `<` and `>` around <user@host>
-                else -> appendInline(node, out)
+                node.type == MarkdownTokenTypes.BLOCK_QUOTE -> {
+                    Unit
+                }
+
+                isEmailAutolinkBracket(nodes, index) -> {
+                    Unit
+                }
+
+                // `<` and `>` around <user@host>
+                else -> {
+                    appendInline(node, out)
+                }
             }
         }
         return out
     }
 
-    private fun isEmailAutolinkBracket(nodes: List<ASTNode>, index: Int): Boolean {
+    private fun isEmailAutolinkBracket(
+        nodes: List<ASTNode>,
+        index: Int,
+    ): Boolean {
         val type = nodes[index].type
         return (type == MarkdownTokenTypes.LT && nodes.getOrNull(index + 1)?.type == MarkdownTokenTypes.EMAIL_AUTOLINK) ||
             (type == MarkdownTokenTypes.GT && nodes.getOrNull(index - 1)?.type == MarkdownTokenTypes.EMAIL_AUTOLINK)
@@ -262,25 +377,32 @@ private class AstMapper(
         }
     }
 
-    private fun isFormatting(node: ASTNode): Boolean = when (node.type) {
-        MarkdownElementTypes.EMPH, MarkdownElementTypes.STRONG, GFMElementTypes.STRIKETHROUGH,
-        MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK,
-        MarkdownElementTypes.SHORT_REFERENCE_LINK -> footnoteLabel(node) == null
-        else -> false
-    }
+    private fun isFormatting(node: ASTNode): Boolean =
+        when (node.type) {
+            MarkdownElementTypes.EMPH, MarkdownElementTypes.STRONG, GFMElementTypes.STRIKETHROUGH,
+            MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK,
+            MarkdownElementTypes.SHORT_REFERENCE_LINK,
+            -> footnoteLabel(node) == null
+
+            else -> false
+        }
 
     /** The children of a formatting node without its own markers (or link brackets). */
-    private fun contentOf(node: ASTNode): List<ASTNode> = when (node.type) {
-        MarkdownElementTypes.EMPH, MarkdownElementTypes.STRONG -> stripMarkers(node.children, MarkdownTokenTypes.EMPH)
-        GFMElementTypes.STRIKETHROUGH -> stripMarkers(node.children, GFMTokenTypes.TILDE)
-        else -> linkParts(node).second
-    }
+    private fun contentOf(node: ASTNode): List<ASTNode> =
+        when (node.type) {
+            MarkdownElementTypes.EMPH, MarkdownElementTypes.STRONG -> stripMarkers(node.children, MarkdownTokenTypes.EMPH)
+            GFMElementTypes.STRIKETHROUGH -> stripMarkers(node.children, GFMTokenTypes.TILDE)
+            else -> linkParts(node).second
+        }
 
     /**
      * Beyond [MAX_INLINE_DEPTH] a formatting node is replaced by its content. The nodes are collected with an
      * explicit stack (not recursion), so arbitrarily deep input costs no stack here.
      */
-    private fun flattenInto(node: ASTNode, out: MutableList<Inline>) {
+    private fun flattenInto(
+        node: ASTNode,
+        out: MutableList<Inline>,
+    ) {
         val flat = ArrayList<ASTNode>()
         val pending = ArrayDeque<ASTNode>()
         pending.addAll(contentOf(node).asReversed())
@@ -292,7 +414,10 @@ private class AstMapper(
         out += mapInlines(flat)
     }
 
-    private fun appendInline(node: ASTNode, out: MutableList<Inline>) {
+    private fun appendInline(
+        node: ASTNode,
+        out: MutableList<Inline>,
+    ) {
         if (inlineDepth >= MAX_INLINE_DEPTH && isFormatting(node)) {
             flattenInto(node, out)
             return
@@ -300,40 +425,79 @@ private class AstMapper(
         val mapped = inline(node)
         when {
             mapped != null -> out += mapped
+
             // Unknown composite nodes are flattened; unknown leaf tokens (brackets, quotes, ...) are literal text.
             node.children.isNotEmpty() -> out += mapInlines(node.children)
+
             else -> out += Inline.Text(unescape(node.source()))
         }
     }
 
-    private fun inline(node: ASTNode): Inline? = when (node.type) {
-        MarkdownElementTypes.EMPH -> Inline.Emphasis(nested(stripMarkers(node.children, MarkdownTokenTypes.EMPH)))
-        MarkdownElementTypes.STRONG -> Inline.Strong(nested(stripMarkers(node.children, MarkdownTokenTypes.EMPH)))
-        GFMElementTypes.STRIKETHROUGH ->
-            Inline.Strikethrough(nested(stripMarkers(node.children, GFMTokenTypes.TILDE)))
-        MarkdownElementTypes.CODE_SPAN -> Inline.Code(codeSpan(node))
-        MarkdownElementTypes.INLINE_LINK,
-        MarkdownElementTypes.FULL_REFERENCE_LINK,
-        MarkdownElementTypes.SHORT_REFERENCE_LINK -> link(node)
-        MarkdownElementTypes.IMAGE -> image(node)
-        MarkdownElementTypes.AUTOLINK -> autolink(node)
-        GFMTokenTypes.GFM_AUTOLINK -> {
-            val url = node.source()
-            val dest = if (url.startsWith("www.", ignoreCase = true)) "https://$url" else url
-            Inline.Link(classifyLink(dest, baseDir), listOf(Inline.Text(url)))
-        }
-        MarkdownTokenTypes.EMAIL_AUTOLINK -> {
-            val email = node.source()
-            Inline.Link(classifyLink("mailto:$email", baseDir), listOf(Inline.Text(email)))
-        }
-        MarkdownTokenTypes.HTML_TAG -> htmlTag(node.source())
-        MarkdownTokenTypes.TEXT -> Inline.Text(unescape(node.source()))
-        MarkdownTokenTypes.WHITE_SPACE -> Inline.Text(" ")
-        else -> null
-    }
+    private fun inline(node: ASTNode): Inline? =
+        when (node.type) {
+            MarkdownElementTypes.EMPH -> {
+                Inline.Emphasis(nested(stripMarkers(node.children, MarkdownTokenTypes.EMPH)))
+            }
 
-    private fun stripMarkers(children: List<ASTNode>, marker: IElementType): List<ASTNode> =
-        children.dropWhile { it.type == marker }.dropLastWhile { it.type == marker }
+            MarkdownElementTypes.STRONG -> {
+                Inline.Strong(nested(stripMarkers(node.children, MarkdownTokenTypes.EMPH)))
+            }
+
+            GFMElementTypes.STRIKETHROUGH -> {
+                Inline.Strikethrough(nested(stripMarkers(node.children, GFMTokenTypes.TILDE)))
+            }
+
+            MarkdownElementTypes.CODE_SPAN -> {
+                Inline.Code(codeSpan(node))
+            }
+
+            MarkdownElementTypes.INLINE_LINK,
+            MarkdownElementTypes.FULL_REFERENCE_LINK,
+            MarkdownElementTypes.SHORT_REFERENCE_LINK,
+            -> {
+                link(node)
+            }
+
+            MarkdownElementTypes.IMAGE -> {
+                image(node)
+            }
+
+            MarkdownElementTypes.AUTOLINK -> {
+                autolink(node)
+            }
+
+            GFMTokenTypes.GFM_AUTOLINK -> {
+                val url = node.source()
+                val dest = if (url.startsWith("www.", ignoreCase = true)) "https://$url" else url
+                Inline.Link(classifyLink(dest, baseDir), listOf(Inline.Text(url)))
+            }
+
+            MarkdownTokenTypes.EMAIL_AUTOLINK -> {
+                val email = node.source()
+                Inline.Link(classifyLink("mailto:$email", baseDir), listOf(Inline.Text(email)))
+            }
+
+            MarkdownTokenTypes.HTML_TAG -> {
+                htmlTag(node.source())
+            }
+
+            MarkdownTokenTypes.TEXT -> {
+                Inline.Text(unescape(node.source()))
+            }
+
+            MarkdownTokenTypes.WHITE_SPACE -> {
+                Inline.Text(" ")
+            }
+
+            else -> {
+                null
+            }
+        }
+
+    private fun stripMarkers(
+        children: List<ASTNode>,
+        marker: IElementType,
+    ): List<ASTNode> = children.dropWhile { it.type == marker }.dropLastWhile { it.type == marker }
 
     private fun codeSpan(node: ASTNode): String {
         val inner = stripMarkers(node.children, MarkdownTokenTypes.BACKTICK).joinToString("") { it.source() }
@@ -348,23 +512,33 @@ private class AstMapper(
 
     private fun linkParts(node: ASTNode): Pair<String?, List<ASTNode>> {
         val label = node.findChildOfType(MarkdownElementTypes.LINK_TEXT)
-        val labelChildren = label?.children?.let {
-            it.drop(1).dropLast(1) // the [ and ] tokens
-        } ?: emptyList()
-        val destination = when (node.type) {
-            MarkdownElementTypes.INLINE_LINK ->
-                node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)?.source()?.removeSurrounding("<", ">")
-            else -> {
-                val labelNode = node.findChildOfType(MarkdownElementTypes.LINK_LABEL) ?: label
-                labelNode?.let { linkMap.getLinkInfo(it.source())?.destination?.toString() }
+        val labelChildren =
+            label?.children?.let {
+                it.drop(1).dropLast(1) // the [ and ] tokens
+            } ?: emptyList()
+        val destination =
+            when (node.type) {
+                MarkdownElementTypes.INLINE_LINK -> {
+                    node.findChildOfType(MarkdownElementTypes.LINK_DESTINATION)?.source()?.removeSurrounding("<", ">")
+                }
+
+                else -> {
+                    val labelNode = node.findChildOfType(MarkdownElementTypes.LINK_LABEL) ?: label
+                    labelNode?.let { linkMap.getLinkInfo(it.source())?.destination?.toString() }
+                }
             }
-        }
         // `[text]` without a definition is plain text, not a link; a short reference's label is its text.
-        val children = if (node.type == MarkdownElementTypes.SHORT_REFERENCE_LINK) {
-            node.findChildOfType(MarkdownElementTypes.LINK_LABEL)?.children.orEmpty().drop(1).dropLast(1)
-        } else {
-            labelChildren
-        }
+        val children =
+            if (node.type == MarkdownElementTypes.SHORT_REFERENCE_LINK) {
+                node
+                    .findChildOfType(MarkdownElementTypes.LINK_LABEL)
+                    ?.children
+                    .orEmpty()
+                    .drop(1)
+                    .dropLast(1)
+            } else {
+                labelChildren
+            }
         return destination to children
     }
 
@@ -391,11 +565,12 @@ private class AstMapper(
     }
 
     private fun image(node: ASTNode): Inline? {
-        val linkNode = node.children.firstOrNull {
-            it.type == MarkdownElementTypes.INLINE_LINK ||
-                it.type == MarkdownElementTypes.FULL_REFERENCE_LINK ||
-                it.type == MarkdownElementTypes.SHORT_REFERENCE_LINK
-        } ?: return Inline.Text(node.source())
+        val linkNode =
+            node.children.firstOrNull {
+                it.type == MarkdownElementTypes.INLINE_LINK ||
+                    it.type == MarkdownElementTypes.FULL_REFERENCE_LINK ||
+                    it.type == MarkdownElementTypes.SHORT_REFERENCE_LINK
+            } ?: return Inline.Text(node.source())
         val (destination, children) = linkParts(linkNode)
         val alt = plainText(nested(children))
         if (destination == null) return Inline.Text(node.source())
@@ -409,11 +584,15 @@ private class AstMapper(
         return Inline.Link(classifyLink(dest, baseDir), listOf(Inline.Text(url)))
     }
 
-    private fun htmlTag(raw: String): Inline = when {
-        raw.startsWith("<!--") -> Inline.Text("") // comments are dropped
-        BREAK_TAG.matches(raw) -> Inline.HardBreak
-        else -> Inline.Text(raw) // shown literally, never interpreted
-    }
+    private fun htmlTag(raw: String): Inline =
+        when {
+            raw.startsWith("<!--") -> Inline.Text("")
+
+            // comments are dropped
+            BREAK_TAG.matches(raw) -> Inline.HardBreak
+
+            else -> Inline.Text(raw) // shown literally, never interpreted
+        }
 
     /**
      * Resolves backslash escapes and character references. The library emits HTML, so undo its escaping.
@@ -432,8 +611,13 @@ private class AstMapper(
         return out.toString()
     }
 
-    private fun unescapeNamed(s: String): String = EntityConverter.replaceEntities(s, true, true)
-        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+    private fun unescapeNamed(s: String): String =
+        EntityConverter
+            .replaceEntities(s, true, true)
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
 
     /** [body] is `#123` or `#x1F600` without the `&` and `;`. Invalid code points become U+FFFD (CommonMark). */
     private fun decodeNumericReference(body: String): String {
@@ -443,7 +627,9 @@ private class AstMapper(
     }
 
     private fun codePointToString(code: Int): String =
-        if (code < 0x10000) code.toChar().toString() else {
+        if (code < 0x10000) {
+            code.toChar().toString()
+        } else {
             val c = code - 0x10000
             charArrayOf((0xD800 + (c shr 10)).toChar(), (0xDC00 + (c and 0x3FF)).toChar()).concatToString()
         }
@@ -491,18 +677,19 @@ private fun stripHtmlComments(raw: String): String {
 }
 
 /** Flattens inline content to unformatted text (used for image alt text and previews). */
-fun plainText(inlines: List<Inline>): String = buildString {
-    for (inline in inlines) {
-        when (inline) {
-            is Inline.Text -> append(inline.text)
-            is Inline.Code -> append(inline.code)
-            is Inline.Emphasis -> append(plainText(inline.children))
-            is Inline.Strong -> append(plainText(inline.children))
-            is Inline.Strikethrough -> append(plainText(inline.children))
-            is Inline.Link -> append(plainText(inline.children))
-            is Inline.Image -> append(inline.alt)
-            is Inline.FootnoteRef -> append("[^" + inline.label + "]")
-            Inline.HardBreak, Inline.SoftBreak -> append(' ')
+fun plainText(inlines: List<Inline>): String =
+    buildString {
+        for (inline in inlines) {
+            when (inline) {
+                is Inline.Text -> append(inline.text)
+                is Inline.Code -> append(inline.code)
+                is Inline.Emphasis -> append(plainText(inline.children))
+                is Inline.Strong -> append(plainText(inline.children))
+                is Inline.Strikethrough -> append(plainText(inline.children))
+                is Inline.Link -> append(plainText(inline.children))
+                is Inline.Image -> append(inline.alt)
+                is Inline.FootnoteRef -> append("[^" + inline.label + "]")
+                Inline.HardBreak, Inline.SoftBreak -> append(' ')
+            }
         }
     }
-}

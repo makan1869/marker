@@ -40,21 +40,32 @@ sealed interface ViewerContent {
     data object Empty : ViewerContent
 
     /** [path] is being read and parsed for the first time. */
-    data class Loading(val path: Path) : ViewerContent
-    data class Loaded(val path: Path, val document: MarkdownDocument) : ViewerContent
+    data class Loading(
+        val path: Path,
+    ) : ViewerContent
+
+    data class Loaded(
+        val path: Path,
+        val document: MarkdownDocument,
+    ) : ViewerContent
 
     /** [retryable] failures (I/O) may be transient, e.g. while an editor replaces the file atomically. */
-    data class Failed(val path: Path, val message: String, val retryable: Boolean = false) : ViewerContent
+    data class Failed(
+        val path: Path,
+        val message: String,
+        val retryable: Boolean = false,
+    ) : ViewerContent
 }
 
 /** The path a state refers to, or null for [ViewerContent.Empty]. */
 val ViewerContent.path: Path?
-    get() = when (this) {
-        ViewerContent.Empty -> null
-        is ViewerContent.Loading -> path
-        is ViewerContent.Loaded -> path
-        is ViewerContent.Failed -> path
-    }
+    get() =
+        when (this) {
+            ViewerContent.Empty -> null
+            is ViewerContent.Loading -> path
+            is ViewerContent.Loaded -> path
+            is ViewerContent.Failed -> path
+        }
 
 private class ParseTimeoutException : Exception("parse timed out")
 
@@ -72,7 +83,12 @@ suspend fun loadMarkdown(
     return try {
         val text = withContext(Dispatchers.IO) { readTextCapped(path, MAX_DOCUMENT_BYTES) }
         if (timeoutMillis == null) limit = parseTimeoutMillis(text.length.toLong())
-        val baseDir = path.toAbsolutePath().normalize().parent?.toString()
+        val baseDir =
+            path
+                .toAbsolutePath()
+                .normalize()
+                .parent
+                ?.toString()
         if (withContext(Dispatchers.Default) { excessiveNesting(text) }) {
             ViewerContent.Failed(
                 path,
@@ -128,13 +144,14 @@ internal suspend fun parseGuarded(
     val result = CompletableDeferred<MarkdownDocument>()
     val abandoned = AtomicBoolean(false)
     val token = CancellationToken { if (abandoned.get()) throw CancellationException("parsing abandoned") }
-    val thread = Thread(null, {
-        try {
-            result.complete(parser(text, baseDir, token))
-        } catch (t: Throwable) {
-            result.completeExceptionally(t)
-        }
-    }, "marker-parser", PARSER_STACK_BYTES)
+    val thread =
+        Thread(null, {
+            try {
+                result.complete(parser(text, baseDir, token))
+            } catch (t: Throwable) {
+                result.completeExceptionally(t)
+            }
+        }, "marker-parser", PARSER_STACK_BYTES)
     thread.isDaemon = true
     thread.start()
     try {
@@ -153,9 +170,13 @@ internal suspend fun parseGuarded(
  * line of only `* * * *` or `- - - -` is a thematic break, not nested lists. CR and CRLF line ends are
  * treated like LF. Linear in the size of [source].
  */
-fun excessiveNesting(source: String, limit: Int = MAX_NESTING_DEPTH): Boolean {
+fun excessiveNesting(
+    source: String,
+    limit: Int = MAX_NESTING_DEPTH,
+): Boolean {
     val text = if ('\r' in source) source.replace("\r\n", "\n").replace('\r', '\n') else source
     val n = text.length
+
     fun blankOrEol(index: Int) = index >= n || text[index] == ' ' || text[index] == '\t' || text[index] == '\n'
     var i = 0
     while (i < n) {
@@ -165,9 +186,21 @@ fun excessiveNesting(source: String, limit: Int = MAX_NESTING_DEPTH): Boolean {
         var checkedBreak = false
         scan@ while (j < n) {
             when (text[j]) {
-                ' ' -> { column++; j++ }
-                '\t' -> { column += 4; j++ }
-                '>' -> { levels++; j++ }
+                ' ' -> {
+                    column++
+                    j++
+                }
+
+                '\t' -> {
+                    column += 4
+                    j++
+                }
+
+                '>' -> {
+                    levels++
+                    j++
+                }
+
                 '-', '*', '+' -> {
                     if (!blankOrEol(j + 1)) break@scan
                     if (!checkedBreak) { // once per line, so a long run of markers stays linear
@@ -177,12 +210,21 @@ fun excessiveNesting(source: String, limit: Int = MAX_NESTING_DEPTH): Boolean {
                     levels++
                     j++
                 }
+
                 in '0'..'9' -> {
                     var k = j
                     while (k < n && k - j < 10 && text[k] in '0'..'9') k++
-                    if (k < n && (text[k] == '.' || text[k] == ')') && blankOrEol(k + 1)) { levels++; j = k + 1 } else break@scan
+                    if (k < n && (text[k] == '.' || text[k] == ')') && blankOrEol(k + 1)) {
+                        levels++
+                        j = k + 1
+                    } else {
+                        break@scan
+                    }
                 }
-                else -> break@scan
+
+                else -> {
+                    break@scan
+                }
             }
         }
         if (levels > 0 && levels + column / 4 > limit) return true
@@ -193,7 +235,10 @@ fun excessiveNesting(source: String, limit: Int = MAX_NESTING_DEPTH): Boolean {
 }
 
 /** True if the rest of the line from [start] is three or more `-` or `*` (same character) and blanks only. */
-private fun isThematicBreak(text: String, start: Int): Boolean {
+private fun isThematicBreak(
+    text: String,
+    start: Int,
+): Boolean {
     val c = text[start]
     if (c == '+') return false
     var count = 0
@@ -209,27 +254,34 @@ private fun isThematicBreak(text: String, start: Int): Boolean {
     return count >= 3
 }
 
-internal fun readTextCapped(path: Path, maxBytes: Long): String {
+internal fun readTextCapped(
+    path: Path,
+    maxBytes: Long,
+): String {
     if (!Files.exists(path)) throw IOException("The file does not exist.")
     if (!Files.isRegularFile(path)) throw IOException("This is not a regular file.")
     val size = Files.size(path)
     if (size > maxBytes) throw IOException("The file is too large (${size / 1024 / 1024} MB; the limit is ${maxBytes / 1024 / 1024} MB).")
     return try {
         // Decode leniently: invalid bytes become U+FFFD instead of failing.
-        String(Files.readAllBytes(path), StandardCharsets.UTF_8).removePrefix("﻿")
+        String(Files.readAllBytes(path), StandardCharsets.UTF_8).removePrefix("")
     } catch (e: IOException) {
         throw IOException("The file could not be read: ${e.message ?: "I/O error"}", e)
     }
 }
 
-private data class FileStamp(val modified: FileTime, val size: Long)
+private data class FileStamp(
+    val modified: FileTime,
+    val size: Long,
+)
 
-private fun stampOf(path: Path): FileStamp? = try {
-    val attrs = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java)
-    FileStamp(attrs.lastModifiedTime(), attrs.size())
-} catch (e: IOException) {
-    null // missing or unreadable
-}
+private fun stampOf(path: Path): FileStamp? =
+    try {
+        val attrs = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java)
+        FileStamp(attrs.lastModifiedTime(), attrs.size())
+    } catch (e: IOException) {
+        null // missing or unreadable
+    }
 
 /**
  * Calls [onChange] immediately and then again whenever the file's modification time or size changes
@@ -245,25 +297,26 @@ suspend fun watchFile(
     intervalMillis: Long = 500,
     debounceMillis: Long = 150,
     onChange: suspend () -> Unit,
-): Unit = coroutineScope {
-    var last = withContext(Dispatchers.IO) { stampOf(path) }
-    var running: Job = launch { onChange() }
-    while (true) {
-        delay(intervalMillis)
-        var current = withContext(Dispatchers.IO) { stampOf(path) }
-        if (current == last) continue
-        var settled = 0
-        while (settled < MAX_DEBOUNCE_ROUNDS) { // wait for a writer to finish, but not forever
-            delay(debounceMillis)
-            val again = withContext(Dispatchers.IO) { stampOf(path) }
-            if (again == current) break
-            current = again
-            settled++
+): Unit =
+    coroutineScope {
+        var last = withContext(Dispatchers.IO) { stampOf(path) }
+        var running: Job = launch { onChange() }
+        while (true) {
+            delay(intervalMillis)
+            var current = withContext(Dispatchers.IO) { stampOf(path) }
+            if (current == last) continue
+            var settled = 0
+            while (settled < MAX_DEBOUNCE_ROUNDS) { // wait for a writer to finish, but not forever
+                delay(debounceMillis)
+                val again = withContext(Dispatchers.IO) { stampOf(path) }
+                if (again == current) break
+                current = again
+                settled++
+            }
+            last = current
+            running.cancelAndJoin() // the previous load (if still running) is obsolete
+            running = launch { onChange() }
         }
-        last = current
-        running.cancelAndJoin() // the previous load (if still running) is obsolete
-        running = launch { onChange() }
     }
-}
 
 private const val MAX_DEBOUNCE_ROUNDS = 20

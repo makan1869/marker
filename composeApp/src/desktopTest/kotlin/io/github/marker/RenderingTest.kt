@@ -24,9 +24,10 @@ class RenderingTest {
         frames: Int = 3,
     ): Long {
         val start = System.nanoTime()
-        val scene = ImageComposeScene(900, height, Density(1f)) {
-            MarkerTheme { MarkdownView(document, onLinkClick = {}, loadImage = loadImage, listState = listState) }
-        }
+        val scene =
+            ImageComposeScene(900, height, Density(1f)) {
+                MarkerTheme { MarkdownView(document, onLinkClick = {}, loadImage = loadImage, listState = listState) }
+            }
         try {
             repeat(frames) { scene.render(it * 16_000_000L) }
         } finally {
@@ -57,8 +58,9 @@ class RenderingTest {
 
     @Test
     fun deepListsAndMixedNestingRender() {
-        val md = (0 until 60).joinToString("\n") { " ".repeat(it * 2) + "- item $it" } + "\n\n" +
-            (1..40).joinToString("") { "> " } + "text"
+        val md =
+            (0 until 60).joinToString("\n") { " ".repeat(it * 2) + "- item $it" } + "\n\n" +
+                (1..40).joinToString("") { "> " } + "text"
         assertTrue(renderMillis(parseMarkdown(md)) < 3000)
     }
 
@@ -78,9 +80,14 @@ class RenderingTest {
 
     @Test
     fun visibleImagesAreRequestedFromTheLoader() {
-        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val asked =
+            java.util.concurrent.atomic
+                .AtomicInteger()
         val doc = parseMarkdown("![x](a.png)", "/docs")
-        renderMillis(doc, loadImage = { asked.incrementAndGet(); ImageResult.Unavailable("test") })
+        renderMillis(doc, loadImage = {
+            asked.incrementAndGet()
+            ImageResult.Unavailable("test")
+        })
         assertTrue(asked.get() >= 1)
     }
 
@@ -89,19 +96,25 @@ class RenderingTest {
         val md = (1..60).joinToString("\n\n") { "## Section $it\n\n" + "paragraph\n\n".repeat(3) }
         val doc = parseMarkdown(md)
         val listState = LazyListState()
-        val scene = ImageComposeScene(900, 500, Density(1f)) {
-            MarkerTheme { MarkdownView(doc, onLinkClick = {}, loadImage = { ImageResult.Unavailable("t") }, listState = listState) }
-        }
+        val scene =
+            ImageComposeScene(900, 500, Density(1f)) {
+                MarkerTheme { MarkdownView(doc, onLinkClick = {}, loadImage = { ImageResult.Unavailable("t") }, listState = listState) }
+            }
         try {
             scene.render(0)
-            val renderer = thread(isDaemon = true) {
-                var t = 16_000_000L
-                while (!Thread.currentThread().isInterrupted) {
-                    try { scene.render(t) } catch (e: Exception) { break }
-                    t += 16_000_000L
-                    Thread.sleep(10)
+            val renderer =
+                thread(isDaemon = true) {
+                    var t = 16_000_000L
+                    while (!Thread.currentThread().isInterrupted) {
+                        try {
+                            scene.render(t)
+                        } catch (e: Exception) {
+                            break
+                        }
+                        t += 16_000_000L
+                        Thread.sleep(10)
+                    }
                 }
-            }
             val found = runBlocking { withTimeout(10_000) { scrollToAnchor(doc, "section-30", listState) } }
             assertTrue(found)
             assertEquals(doc.anchors["section-30"], listState.firstVisibleItemIndex)
@@ -133,22 +146,31 @@ class RenderingTest {
 
     @Test
     fun anUnchangedImageIsNotReloadedWhilePolling() {
-        val loads = java.util.concurrent.atomic.AtomicInteger()
-        val version = java.util.concurrent.atomic.AtomicReference<Any?>("v1")
+        val loads =
+            java.util.concurrent.atomic
+                .AtomicInteger()
+        val version =
+            java.util.concurrent.atomic
+                .AtomicReference<Any?>("v1")
         val doc = parseMarkdown("![x](a.png)", "/docs")
-        val scene = ImageComposeScene(900, 400, Density(1f)) {
-            MarkerTheme {
-                MarkdownView(
-                    doc,
-                    onLinkClick = {},
-                    loadImage = { loads.incrementAndGet(); ImageResult.Unavailable("test") },
-                    imageVersion = { version.get() },
-                    imageRefreshMillis = 20,
-                )
+        val scene =
+            ImageComposeScene(900, 400, Density(1f)) {
+                MarkerTheme {
+                    MarkdownView(
+                        doc,
+                        onLinkClick = {},
+                        loadImage = {
+                            loads.incrementAndGet()
+                            ImageResult.Unavailable("test")
+                        },
+                        imageVersion = { version.get() },
+                        imageRefreshMillis = 20,
+                    )
+                }
             }
-        }
         try {
             var t = 0L
+
             fun renderFor(millis: Long) {
                 val end = System.currentTimeMillis() + millis
                 while (System.currentTimeMillis() < end) {
@@ -161,7 +183,10 @@ class RenderingTest {
             assertEquals(1, loads.get(), "an unchanged file must not be loaded again")
             version.set("v2")
             var waited = 0
-            while (loads.get() < 2 && waited < 100) { renderFor(100); waited++ }
+            while (loads.get() < 2 && waited < 100) {
+                renderFor(100)
+                waited++
+            }
             assertEquals(2, loads.get(), "a changed file is loaded again")
             renderFor(500)
             assertEquals(2, loads.get())

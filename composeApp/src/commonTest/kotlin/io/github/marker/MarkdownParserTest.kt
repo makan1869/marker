@@ -8,15 +8,24 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MarkdownParserTest {
-    private fun parse(md: String, baseDir: String? = "/docs") = parseMarkdown(md, baseDir).blocks
+    private fun parse(
+        md: String,
+        baseDir: String? = "/docs",
+    ) = parseMarkdown(md, baseDir).blocks
 
-    private inline fun <reified T> single(md: String, baseDir: String? = "/docs"): T {
+    private inline fun <reified T> single(
+        md: String,
+        baseDir: String? = "/docs",
+    ): T {
         val blocks = parse(md, baseDir)
         assertEquals(1, blocks.size, "blocks: $blocks")
         return assertIs<T>(blocks.single())
     }
 
-    private fun paragraph(md: String, baseDir: String? = "/docs") = single<Block.Paragraph>(md, baseDir).content
+    private fun paragraph(
+        md: String,
+        baseDir: String? = "/docs",
+    ) = single<Block.Paragraph>(md, baseDir).content
 
     private fun text(s: String) = Inline.Text(s)
 
@@ -121,9 +130,12 @@ class MarkdownParserTest {
     fun emphasisStrongStrikethroughAndCode() {
         assertEquals(
             listOf(
-                Inline.Emphasis(listOf(text("e"))), text(" "),
-                Inline.Strong(listOf(text("s"))), text(" "),
-                Inline.Strikethrough(listOf(text("d"))), text(" "),
+                Inline.Emphasis(listOf(text("e"))),
+                text(" "),
+                Inline.Strong(listOf(text("s"))),
+                text(" "),
+                Inline.Strikethrough(listOf(text("d"))),
+                text(" "),
                 Inline.Code("c"),
             ),
             paragraph("*e* **s** ~~d~~ `c`"),
@@ -150,8 +162,9 @@ class MarkdownParserTest {
 
     @Test
     fun autolinks() {
-        val links = paragraph("<https://a.example/x> and https://b.example and www.c.example")
-            .filterIsInstance<Inline.Link>()
+        val links =
+            paragraph("<https://a.example/x> and https://b.example and www.c.example")
+                .filterIsInstance<Inline.Link>()
         assertEquals(
             listOf("https://a.example/x", "https://b.example", "https://www.c.example"),
             links.map { (it.target as LinkTarget.External).url },
@@ -190,8 +203,10 @@ class MarkdownParserTest {
 
     // ---- link safety ----
 
-    private fun linkTarget(dest: String, baseDir: String? = "/docs"): LinkTarget =
-        assertIs<Inline.Link>(paragraph("[x]($dest)", baseDir).single()).target
+    private fun linkTarget(
+        dest: String,
+        baseDir: String? = "/docs",
+    ): LinkTarget = assertIs<Inline.Link>(paragraph("[x]($dest)", baseDir).single()).target
 
     @Test
     fun onlyHttpHttpsAndMailtoAreExternal() {
@@ -204,8 +219,15 @@ class MarkdownParserTest {
     @Test
     fun otherSchemesAreBlocked() {
         listOf(
-            "javascript:alert(1)", "JavaScript:alert(1)", "file:///etc/passwd", "data:text/html,hi",
-            "vbscript:x", "ftp://example.com", "custom-app://open", "tel:123", "//example.com/x",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "vbscript:x",
+            "ftp://example.com",
+            "custom-app://open",
+            "tel:123",
+            "//example.com/x",
             "  javascript:alert(1)",
         ).forEach { assertEquals(LinkTarget.Blocked, linkTarget(it), it) }
     }
@@ -240,13 +262,20 @@ class MarkdownParserTest {
 
     // ---- images ----
 
-    private fun image(dest: String, baseDir: String? = "/docs") =
-        assertIs<Inline.Image>(paragraph("![alt]($dest)", baseDir).single())
+    private fun image(
+        dest: String,
+        baseDir: String? = "/docs",
+    ) = assertIs<Inline.Image>(paragraph("![alt]($dest)", baseDir).single())
 
     @Test
     fun remoteImagesAreNeverResolvedToLocalPaths() {
-        listOf("https://example.com/a.png", "http://example.com/a.png", "file:///etc/hosts.png", "data:image/png;base64,AAAA", "//cdn.example/a.png")
-            .forEach { assertNull(image(it).localPath, it) }
+        listOf(
+            "https://example.com/a.png",
+            "http://example.com/a.png",
+            "file:///etc/hosts.png",
+            "data:image/png;base64,AAAA",
+            "//cdn.example/a.png",
+        ).forEach { assertNull(image(it).localPath, it) }
     }
 
     @Test
